@@ -1,0 +1,3 @@
+# 可选：渲染级自查（verify_render.py）
+# 安装浏览器：python -m playwright install chromium
+playwright>=1.40

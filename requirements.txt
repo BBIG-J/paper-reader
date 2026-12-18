@@ -1,0 +1,4 @@
+# Paper-Reader 必需依赖
+PyMuPDF>=1.24
+pdfplumber>=0.10
+Pillow>=10

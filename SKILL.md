@@ -2,7 +2,7 @@
 name: paper-reader
 description: "paper-reader / 论文可视摘要 / 把论文提炼成可视摘要 / 文献提炼 / PDF 论文总结 / 把论文画成一张图 / 文献速读卡片。把学术论文 PDF 提炼成单文件 HTML 可视摘要：浅蓝学术风、裁切原图、中英双语标题、中文界面；覆盖 PDF 抽取、图形裁切、内容分析、自绘 SVG 流程图与严格布局校验。Machine-independent and host-independent：不使用写死的机器路径或专有工具名，适用于 Codex、Claude Code、Antigravity 及 DSH 等支持脚本执行的 agent。"
 metadata:
-  version: 1.1.0
+  version: 1.2.0
 ---
 
 # Paper-Reader
@@ -23,7 +23,7 @@ metadata:
 - 非中英文论文 → 先翻译再进入流程。
 - 超长综述 / 书章（> 100 页或 > 15 张图表）→ 拆成总览页 + 分主题多页。
 
-输出固定为**一个 HTML + 一个 figures 目录**，放在当前工作区下以 `可视摘要_<短主题>_<第一作者><年份>/` 命名的文件夹内。
+输出固定为**一个 HTML + 一个 figures 目录 + 一个 evidence.json（内部审计台账）**，放在当前工作区下以 `可视摘要_<短主题>_<第一作者><年份>/` 命名的文件夹内。
 
 ## 环境准备（任务开头执行一次）
 
@@ -70,10 +70,10 @@ python -m playwright install chromium   # 或复用 CHROME_PATH 指向的本地�
 | 步骤 | 产物 | 通过判据 | 细则 |
 |---|---|---|---|
 | 1 提取与裁图 | 全文文本、`figures/*.png`、`figures_manifest.txt` | 图像块完整包含；正文/题注污染为 0；图号正确 | [references/cropping.md](references/cropping.md) |
-| 2 内容分析 | 题名/作者/期刊/IF/TL;DR/方法/结果/结论/贡献/局限 | 每个数字可回溯原文；IF 多源一致 | [references/content.md](references/content.md) |
+| 2 内容分析 | 题名/作者/期刊/IF/TL;DR/方法/结果/结论/贡献/局限、`evidence.json` | 每个数字可回溯原文；每个 claim 有证据与台账；IF 多源一致 | [references/content.md](references/content.md)、[references/evidence.md](references/evidence.md) |
 | 3 图 ↔ 结论/指标 | 映射表 | 每张图对应一条结论或指标；不硬塞图 | [references/content.md](references/content.md) |
 | 4 页面设计 | 3 大区 + 3.1–3.5 + SVG + 页内目录 | 3.3 有 SVG；目录条目 = 标题数 | [references/page-structure.md](references/page-structure.md)、[references/svg-rules.md](references/svg-rules.md) |
-| 5 写 HTML + 校验 | 单文件 HTML + `figures/` | 静态校验 + 可用时渲染自查全通过 | [references/validation.md](references/validation.md) |
+| 5 写 HTML + 校验 | 单文件 HTML + `figures/` + `evidence.json` | 证据台账校验 + 静态校验 + 可用时渲染自查全通过 | [references/validation.md](references/validation.md) |
 | 6 交付与日志 | 展示最终文件；可选写日志；可选回流 references | 文件可打开；日志（若启用）落盘；回流的条目经证据支持 | 见下 |
 
 **开工前自检**：PDF 可读且非扫描版；真实路径存在；版式（单/双栏、光栅/矢量）；图形类型；表格可提取性；论文类型（实验/机理 → 3.3-A，数据/ML → 3.3-B）；是否综述；输出目录已建；环境自检已通过；预估页面是否 > 6 万字符（超长则分段写）；MinerU 是否可用（未配置则直接走常规链路）。脚本与裁切坑见 [references/cropping.md](references/cropping.md)。
@@ -86,10 +86,11 @@ python -m playwright install chromium   # 或复用 CHROME_PATH 指向的本地�
 
 1. 环境未自检、Python/裁图依赖不可用就开跑。
 2. 裁切不完整（图像块未完全包含）、正文污染 > 0；未经用户要求却裁入原题注。
-3. 图表数字与原文不符；数字无法回溯原文或已核对裁图。
+3. 图表数字与原文不符；数字无法回溯原文、已核对裁图或 `evidence.json` 的显式声明。
 4. 三视口（1280 / 768 / 420）出现横向溢出或破图；目录遮挡标题/条目锚点失效。
 5. 3.3 缺少必要节点或反馈回路；自绘 SVG 未过 `verify_svg.py`。
 6. 页面缺少 3.1–3.5 任一子节；关键结果未遵循「先图/表、后结论」。
+7. claim 没有 evidence；`.conclusion` / `.fig-explain` 未带 `data-claim`；台账与页面 claim id 对不上。
 
 **P1**
 
@@ -111,7 +112,7 @@ python -m playwright install chromium   # 或复用 CHROME_PATH 指向的本地�
    - 3.1 研究背景
    - 3.2 实验方法（综述类改为「研究方法：检索与筛选 → 纳入/排除 → 变量 → 效应量」）
    - 3.3 创新方法框架（实验/机理 → A 模板；数据/ML → B 模板；自绘 SVG，见 [references/svg-rules.md](references/svg-rules.md)）
-   - 3.4 关键结果（**先图/表、后结论**，每图配 `fig-label` + 结论说明；无图可改表格/文字卡）
+   - 3.4 关键结果（**先图/表、后结论**，每图配 `fig-label` + 结论说明；claim 容器带 `data-claim` 指向 `evidence.json`；无图可改表格/文字卡）
    - 3.5 贡献与局限性（双栏对照）
 
 **不生成「引用格式」区**：不写 BibTeX、不写标准引用串、不做格式对照表、不放复制按钮。引用串如需给，放在对话回复里；页脚只保留 DOI/代码链接 pill。历史原因，CSS 中的 `.cite-*` 类可保留，但页面不得出现引用区。
@@ -140,6 +141,8 @@ SVG 内禁止 `<sub>/<sup>/<br>/<span>`；下标使用 `<tspan>`。回路需独�
 ## 内容与数字
 
 - 每个数字先能在抽取全文或已核对裁图中找到，再写入页面。正文数字与图内信息分开校验：图内数字（表格、热图、图内标注）只查 HTML，并注明来源 `Fig.N`；不要在纯文本里查它们。
+- Step 2 同步写 `evidence.json`：每条页面 claim 对应至少一条 `text` / `figure` / `table` / `metadata` evidence；`claim` 是页面最终纯文本，`quote` 是原文原句。**禁止**先写页面再反向补一个原文找不到的引用。规则与 schema 见 [references/evidence.md](references/evidence.md)。
+- 所有 `.conclusion` 与 `.fig-explain` 必须带 `data-claim="C01"`（多个 id 用空格分隔）；页面数字的所有形态（整数、百分数、两位小数、负号、科学计数法）都要能追溯到全文或已核对图/表，不再只查三位小数。
 - 原文自相矛盾时，用 Table + Data availability + 图题 + Discussion 多源交叉，在页面「口径说明」中并列两个口径，不替作者换算。
 - 不写派生但原文不存在的数字（如 `2.196 − 0.629 = 1.567`）；改写成两个原始值并列。
 - IF 取最新 JCR 年度，至少 3 个独立来源一致；分歧写区间并注明。
@@ -151,25 +154,30 @@ SVG 内禁止 `<sub>/<sup>/<br>/<span>`；下标使用 `<tspan>`。回路需独�
 按顺序执行：
 
 1. **环境**：`python scripts/check_env.py`；确认 `required_ok`。
-2. **静态 L2**：
+2. **证据台账（新任务必跑）**：
+   ```bash
+   python scripts/check_evidence.py <html> <paper_text.txt> evidence.json
+   ```
+   逐条核对 claim→原文 quote、图/表 evidence、`data-claim` 标记与全页数字；失败按 [references/evidence.md](references/evidence.md) 处理，不得靠放宽校验器通过。
+3. **静态 L2**（自动读取同目录 `evidence.json`，也可 `--evidence=<path>`）：
    ```bash
    python scripts/check_l2.py <html> <mineru_clean.md>
    ```
    无 MinerU 时，`mineru_clean.md` 参数可传抽取全文文本；期望值由脚本自解析，不内置单篇数字。
-3. **SVG**：`python scripts/verify_svg.py <html> --steps <N>`。
-4. **渲染（有浏览器时）**：
+4. **SVG**：`python scripts/verify_svg.py <html> --steps <N>`。
+5. **渲染（有浏览器时）**：
    ```bash
    python scripts/verify_render.py <html>
    ```
    检查 1280/768/420 三视口横向溢出、破图、元素越界（排除 `.table-wrap`/`.svg-wrap`/`.toc ol` 的刻意横向滚动）、目录首屏可见、锚点存在，并实际点击每个条目确认不被遮挡。`CHROME_PATH` 未设置时脚本会尝试 Playwright 缓存或系统浏览器；仍不可用则按 [references/validation.md](references/validation.md) 降级为静态校验并在交付说明中注明。
-5. **人工复核**：`check_l2` 的 REND 项与假 FAIL 表；任何 FAIL 先判「真问题 vs 口径问题」，口径问题改校验口径，真问题改 HTML。详见 [references/validation.md](references/validation.md)。
-6. **交付前**：`grep` 关键数字、检查 HTML 结尾 `</html>`、图片文件都在 `figures/`、目录可点击。
+6. **人工复核**：`check_l2` 的 REND 项与假 FAIL 表；任何 FAIL 先判「真问题 vs 口径问题」，口径问题改校验口径，真问题改 HTML。详见 [references/validation.md](references/validation.md)。
+7. **交付前**：`grep` 关键数字、检查 HTML 结尾 `</html>`、图片文件都在 `figures/`、目录可点击、`evidence.json` 与页面 claim 同步。
 
 最终说明里只报告真实结果；如果有降级（缺渲染环境、脚本不可用、MinerU 未配置），如实注明，不要伪装成全部通过。
 
 ## 交付与日志
 
-1. 将最终 HTML 与 `figures/` 作为交付物展示/发送给用户（用当前客户端支持的文件展示方式；不要假设工具名）。
+1. 将最终 HTML、`figures/` 与 `evidence.json` 作为交付物展示/发送给用户（用当前客户端支持的文件展示方式；不要假设工具名）。
 2. 可选日志：若环境支持 `memory_dir`，向其中今天的 `YYYY-MM-DD.md` 追加简短记录（主题、PDF、产物路径、校验结果）。不要再读写任何 IDE 专属的 `MEMORY.md` 路径。
 3. **可选 references 回流**：只有本次发现**可复用的新坑、版式参数或规则**，且有原文、实测或校验证据，才运行 `python scripts/update_references.py add ...` 写入对应 reference（默认 `case-library`）；`--dry-run` 先预览。脚本会追加结构化条目、重建 `references/updates.md`、同步 `CHANGELOG.md`/`VERSION`/`SKILL.md` 版本（默认 patch），重复内容自动去重。不要将一次性任务日志写入 references；维护说明见 [references/maintenance.md](references/maintenance.md)。
 4. 跨项目偏好由用户明确提供时，写入 `memory_dir/MEMORY.md`（若用户启用了记忆），否则只在本次交付中体现。
@@ -180,6 +188,7 @@ SVG 内禁止 `<sub>/<sup>/<br>/<span>`；下标使用 `<tspan>`。回路需独�
 |---|---|
 | [references/cropping.md](references/cropping.md) | PDF 文本/版式/图形识别、两个裁切脚本的全部参数与各刊版式实测 |
 | [references/content.md](references/content.md) | 内容结构化、IF 多源核验、图 ↔ 结论映射、引用串处理 |
+| [references/evidence.md](references/evidence.md) | 证据台账、`data-claim`、数值全形态追溯与失败处置 |
 | [references/page-structure.md](references/page-structure.md) | 页面结构、CSS 反裁切规则、响应式、目录注入与锚点 |
 | [references/svg-rules.md](references/svg-rules.md) | A/B 两类框架模板、SVG 生成器、回路画法与语法陷阱 |
 | [references/validation.md](references/validation.md) | 假 FAIL 判据总表、L1–L3 校验口径、渲染级自查 |
@@ -195,5 +204,6 @@ SVG 内禁止 `<sub>/<sup>/<br>/<span>`；下标使用 `<tspan>`。回路需独�
 - MinerU 服务地址使用环境变量，未配置时自动跳过。
 - 裁切默认排除原题注，与项目 2026-11-26 起的偏好一致。
 - 校验脚本统一使用 Python；渲染级自查使用 `verify_render.py`。
+- 新增证据台账：新任务生成 `evidence.json`，页面 `.conclusion` / `.fig-explain` 用 `data-claim` 关联；`check_l2.py` 23 项、数值全形态与 claim 校验；无台账时第 23 项失败，仅核对历史旧页面时才可显式加 `--allow-no-evidence`。
 - 影响因子、目录、SVG 等细节规则保留在 references 中。
 - 版本、更新与备份约定见 [references/maintenance.md](references/maintenance.md)；维护后运行 `python scripts/update_references.py check` 验证版本与生成索引一致。

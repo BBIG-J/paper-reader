@@ -18,8 +18,13 @@
    - **期望值要按实际页面写**：`@media` 断点数按本页真实断点设（skill 只要求"至少一个"；
      实测 768 + 480 两个断点，写 `>= 2` 而非 `>= 3`）。
    - **PDF 连字符断行**：回溯前先 `re.sub(r'-\s*\n\s*', '', full)` 再匹配，否则跨行词组假 FAIL。
-4. Verify the HTML contains `table-wrap`, at least one `@media` breakpoint, and that every cropped figure has a label chip (Fig.N) + a detailed explanation of the conclusion it substantiates（**不要求 location 标注**），且 3.4 关键结果遵循「先图/表、后结论」。
-5. **渲染级自查（Playwright 三视口 1280 / 768 / 420）**，比静态 grep 更能抓住真实破版。直接运行脚本：
+4. Verify the HTML contains `table-wrap`, at least one `@media` breakpoint, and that every cropped figure has a label chip (Fig.N) + a detailed explanation of the conclusion it substantiates（**不要求 location 标注**），且 3.4 关键结果遵循「先图/表、后结论」。每个 `.conclusion` / `.fig-explain` 还必须带 `data-claim`。
+5. **证据台账（新任务必跑）**：
+   ```bash
+   python scripts/check_evidence.py <html> <paper_text.txt> evidence.json
+   ```
+   逐条核对 claim 纯文本是否在 `data-claim` 元素内、evidence quote 是否在原文、图/表 evidence 是否有编号与观察、`.conclusion`/`.fig-explain` 是否全部有 `data-claim`，并扫描全页所有数字形态（整数/百分比/多位小数/负数/科学计数法）。失败按 [evidence.md](evidence.md) 处理；不能通过改校验表放行。`evidence.json` 必须与 HTML 同目录，`check_l2.py` 会自动读取。
+6. **渲染级自查（Playwright 三视口 1280 / 768 / 420）**，比静态 grep 更能抓住真实破版。直接运行脚本：
    ```bash
    python scripts/verify_render.py <html路径>
    python scripts/verify_render.py <html路径> --json
@@ -45,7 +50,7 @@
      加 `.meta-cell.wide{grid-column:span 2;}` 后单行容纳。**务必在 ≤360px 断点回落
      `grid-column:auto`**，否则极窄屏下 grid 塌成单列时 span 2 会造出隐式列而横向溢出。
      同类问题（中文标签词组被拆成半截，如「特征/迁移」）用同一招解决。
-6. **目录与锚点（2026-11-03 新增）**：`verify_render.py` 会逐条验证 `.toc a` 的 `href` 目标存在，并实际点击每个条目，等 `scrollY` 连续 3 次不变后按形态判定：
+7. **目录与锚点（2026-11-03 新增）**：`verify_render.py` 会逐条验证 `.toc a` 的 `href` 目标存在，并实际点击每个条目，等 `scrollY` 连续 3 次不变后按形态判定：
    - 桌面侧栏（`nav.right <= 正文 left`）：目标横向不压正文，标题用 `scroll-margin-top:22px`；
    - 窄屏横条：目标顶部 `>= 吸顶条底部`，标题用 `scroll-margin-top:58px`。
    条目数不要求等于 `h2` 总数（`h2` 复用父 `<section id>` 时属正常）。详见假 FAIL 第 25、26、28 条。
@@ -59,7 +64,7 @@
 
 ## 假 FAIL 判据总表（跨步骤通用）
 
-**看到 FAIL 先查这张表，再决定改什么。** 本 skill 的校验脚本共踩出 34 类假 FAIL，全部集中在这里——比逐条翻案例库快得多。判据列写的是「怎么在 30 秒内确认它确实是假的」，不是「大概是假的」。
+**看到 FAIL 先查这张表，再决定改什么。** 本 skill 的校验脚本共踩出 35 类假 FAIL，全部集中在这里——比逐条翻案例库快得多。判据列写的是「怎么在 30 秒内确认它确实是假的」，不是「大概是假的」。
 
 | # | 现象 | 根因 | 判据（确认是假 FAIL 的最短路径） | 处置 |
 |---|---|---|---|---|
@@ -86,7 +91,7 @@
 | 21 | 标题 / 脚注日期逐词比对失败（双栏 PDF） | 双栏重排时插入的 `[R]`/`[W]` 栏目标记正好落在标题与脚注中间，把整句切断 | 打印原文命中的相邻片段，能看到 `…Lithium-Ion Batteries [W] Under Arbitrary…`，或日期被拆成「14 / December / 2022」一行一个词 | 比对前先 `T = re.sub(r'\[[RW]\]\s*', '', full)` 再 `re.sub(r'\s+', ' ', T)`；标题 3 行、日期 8 行都能一次命中 |
 | 22 | 正文数字大批未命中（表内数值） | IEEE 版式的表格是矢量轮廓/图像，`get_text` 读不到任何格内数字 | `full.count('1.532') == 0` 而裁切图里该数字清晰可见 | 数字溯源分两组：**正文组**查全文（先剔除 `[R]/[W]`）；**表内组**查「已与裁切图逐格核对的转录表」。两组都不能省 |
 | 23 | 自己算出来的差值不在原文 | 页面写了 `2.196 − 0.629 = 1.567` 这类派生量 | 该值在全文和表内都搜不到，但两端原始值都在 | 不改校验，**改页面**：直接写两端原始值（「2.196% 对 0.629%」），派生量用文字表述（「三倍有余」） |
-| 24 | 精度断言四舍五入后失去可溯源性 | 把 `1.731` 写成 `1.73`、`0.751` 写成 `0.75`、`1.853` 写成 `1.85` | 原文与表内只存在三位小数形态，两位形态 `count == 0` | 结果断言一律保留原文精度；L2 数字检查只扫 `\d\.\d{3}`，正好把章节号 `3.1–3.5`、`IF 8.5`、器件参数 `3.2 Ah` 这类元数据排除在外 |
+| 24 | 精度断言四舍五入后失去可溯源性 | 把 `1.731` 写成 `1.73`、`0.751` 写成 `0.75`、`1.853` 写成 `1.85` | 原文与表内只存在三位小数形态，两位形态 `count == 0`；全形态数字校验会把它标成“无依据”，这不是假 FAIL | 结果断言保留原文精度；确实要呈现派生量时只并列原始值，不要给数字换精度；章节号、图表编号、日期等清洗规则见 evidence.md |
 | 25 | 全页截图看起来「整页重复了一遍」 | Chromium 全页截图在超过约 **16384 px**（GPU 最大纹理边长）时拼接失败，超出部分被顶部内容回填，看起来像页面被复制 | `grep -c 'class="masthead"'` 结果是 **1**，但 fullPage 截图里出现两次报头 | **不要用 fullPage 截图判断结构重复**：先查 DOM 计数，再用 `element.scrollTop`/`scrollIntoView` + 视口截图核实底部；需要长图时按 14000 px 分段截再拼 |
 | 26 | 三视口报出几十到几百个「元素越界」 | 越界元素全在 `.table-wrap` / `.svg-wrap` 里——这两个容器是**刻意做的横向滚动器**（`overflow-x:auto`），子元素超出视口是设计行为 | ① 报错元素祖先链含 `.table-wrap` 或 `.svg-wrap`；② 文档级 `document.documentElement.scrollWidth === window.innerWidth` 已成立 | 越界判定先 `el.closest('.table-wrap,.svg-wrap')` 过滤，再看真实越界数；**表格/流程图需横向滚动本身不算缺陷** |
 | 27 | 裁出来的「Fig. N」里全是英文正文 | 旧裁图脚本的页码参数是 **0-based**，按 1-based 传参会整体错位一页（第 29 篇 Fig.1 被裁成 page 3 的正文 + Table 1/2） | 裁完先读取裁切图：看到的若是正文/表格而非图，立刻怀疑页码偏移 | 页码统一 1-based 且**每张裁完必须目视**；定位用 `get_text('blocks')` 找 `Fig. N.` 题注 bbox，取题注上方整块为图区，别凭记忆填坐标 |
@@ -97,6 +102,7 @@
 | 32 | 吸顶测试 `stickyTop=65`（768）/`212`（420），1280 却是 0 | 测试写死滚 800px，而目录的真实文档位置更靠下（旧版注入在 masthead 之后时必现；masthead 在窄屏被撑到 818–968px） | 打印 `nav.getBoundingClientRect().top + scrollY` 与当前 `scrollY` 比大小 | 滚到 `navDocY + 900` 再测，**不要写死像素值**；并顺手确认目录不在 masthead 之后（硬边界 5） |
 | 33 | 点目录条目后 `top` 仍是一万多，像没生效 | 上一步 `scrollTo(0,0)` 的 smooth 动画还没停，紧接着 `a.click()` 被这次滚动吞掉 | 打印点击前后的 `scrollY`；若点击后 `scrollY` 基本没变即为被吞 | **每次 `scrollTo` 后都要等 `scrollY` 连续 3 次不变再点**（第 26 条的因果链上游） |
 | 34 | 标签平衡报「多余 `</body>`」+ 未闭合 `<script>` / `<targets>` | JS 里的 `i<targets.length` 被朴素标签正则当成 `<targets>` 开标签；浏览器把 `<script>` 内容当原始文本，本来就不该参与标签配平 | 报错标签名是 JS 变量名（不是 HTML 标签） | 配平前先 `re.sub(r'(<script\b[^>]*>).*?(</script>)', r'\1\2', h, flags=re.S)`，`<style>` 同理；或把 JS 里的 `<` 写成 `&lt;` 之外的形式 |
+| 35 | 证据台账报一堆 `77` / `4C` 之类生成数字未命中 | 图例或 SVG 的自动统计（节点数/步骤数/回路数）不在论文里 | 该数字只出现在生成器输出的图例摘要或步骤编号 | 给生成器生成的非论文统计文本加 `data-evidence-ignore="true"`；论文数据不能用这个属性豁免 |
 
 **唯一的真 FAIL 特征**：改口径后仍然失败，且能在渲染结果（截图 / 三视口 JS）里直接观察到。凡「只在校验脚本里失败、渲染上看不出问题」的，先假定是口径问题。
 
@@ -127,7 +133,7 @@
 | 9 | HTML 标签平衡 | void 集合须含 `path/circle/rect/line/polygon/polyline/use/stop/image` | SVG 标签未入 void 集合 → 误报未闭合 | 补全 void 集合 |
 | 10 | path 坐标越界 | `H`→只取 x 比 VW；`V`→只取 y 比 VH；`M`/`L`→成对交替比对 | 所有数字统一按 x 比 VW，把 `M290 1680` 的 y=1680 误判越界 | 按命令语义解析 |
 | 11 | 图例横向重叠 | 各图例项 `(x0, x0+text_w)` 排序后两两求交，必须为空 | 末尾统计文字压到「主流程方向」 | 摘要起点须 > 前一项右边界 |
-| 12 | 关键数字命中 | 先按 HTML 转义还原（`&gt; 10%`），再比对 | 校验串写 `>10%` 而 HTML 写 `&gt; 10%` | 按转义后形态再比一次 |
+| 12 | 关键数字命中（全形态） | 有 `evidence.json` 时由 `check_evidence.py` 逐 token 核对；数字形态含整数、百分比、1/2/3+ 位小数、负数、科学计数法、千分位。无台账时第 23 项失败（历史页面加 `--allow-no-evidence` 时回退旧三位小数口径并注明） | ① 校验串写 `>10%` 而 HTML 写 `&gt; 10%` ② 旧脚本的 `\d\.\d{3}` 漏掉整数/百分比/两位小数 ③ 日期、图表编号、DOI 被当数据 | 先还原转义、清洗日期/编号/DOI；数字必须命中全文或 evidence 显式 `numbers`；不要靠缩精度通过；不要用 `--allow-no-evidence` 规避新任务台账 |
 | 13 | 术语回溯原文 | 先 `full_n = re.sub(r'-\s*\n\s*', '', full)` 再 `re.sub(r'\s+',' ',full_n)` | PDF 连字符断行（`mov-\ning`） | 归一化后匹配 |
 | 14 | 中文长 token 溢出 | 只统计拉丁串 `[A-Za-z0-9][A-Za-z0-9./:_\-@+%,()\[\]]*`，阈值 60 | `re.findall(r'\S+')` 把整句中文当一个 token | 换拉丁字符集正则 |
 | 15 | 「先图/表、后结论」 | 按 `<figure>…</figure>` 块边界，块内须 **`figure-img` 在前**、结论容器在后；结论容器 = `fig-explain` / `class="conclusion"` / `class="concl"` / `key-finding` **任一** | ① 固定 2600 字符窗口 ② 只认 `class="conclusion"` —— 实测某篇 21 张图全部用 `fig-explain` 表达结论，按旧判据会报 **21 个假 FAIL** | 块边界 + 容器类名白名单 |
@@ -139,3 +145,4 @@
 
 | 21 | 目录条目 ↔ 锚点 | 条目数 == `h2.sec-title` 数 + `h3.sub` 数（h2 复用父 section id 时不减）；每个 `href="#x"` 都要有 `getElementById(x)`；`id` 全局唯一 | ① h2 复用 `<section id="overview">` → 条目指向 section，数量仍对齐 ② 老篇目没有 `sec-title` 类名 → 用 `h2` 兜底再数 | 用 `querySelectorAll('.toc a')` 与 `[id]` 实查，不数 HTML 源码 |
 | 22 | 锚点遮挡 | **分两种形态**：① 侧栏模式判 `nav.right ≤ 目标.left`（横向不压正文），跳转后 `目标.top` 实测 22（`scroll-margin-top:22px`）；② 横条模式判 `目标.top ≥ 吸顶条 height`（实测 58 ≥ 44） | ① 拿横条判据套侧栏：`top=22 < navH=258` 会误判「被遮挡」 ② **平滑滚动未结束就测**，`scroll-behavior:smooth` 下页面长 1.8 万 px，1.5 s 才稳定 | 先判形态（`nav.right <= 正文.left + 1` 即侧栏），再选判据；轮询 `scrollY` 连续 3 次不变（间隔 200 ms，上限 6 s）后才测 |
+| 23 | claim → 证据台账 | 每个 `.conclusion` / `.fig-explain` 带 `data-claim`；页面 id 与 `evidence.json` claim 双向一致；claim 纯文本出现在对应元素；`text.quote` 在归一化原文；图/表 evidence 有编号与 observation；全页数字全形态可追溯；**无台账 = FAIL**（历史页面显式 `--allow-no-evidence` 才降级 WARN） | ① quote 跨行/连字符导致找不到 → 先归一化；② claim 写的是一句改写而页面是另一句 → 两处同步；③ 图表数字只在裁图里 → 补 figure/table `numbers`，不要塞进 text 组；④ 生成图例统计（节点数/步骤数）被当论文数字 → 给生成文本 `data-evidence-ignore="true"`；⑤ claim 含 `<sub>`/`<sup>` → 校验按 NFKC + 去空白比对，台账 claim 可写渲染后的 `LiFePO4` / `Å3` | 用 `check_evidence.py` 看首个错误；先修原文证据，再修页面/台账；不能删掉 evidence 来“通过” |

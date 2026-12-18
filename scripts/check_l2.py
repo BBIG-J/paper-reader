@@ -1,18 +1,61 @@
 # -*- coding: utf-8 -*-
-"""Paper-Reader L2 逐项口径表校验（22 项，第 17/18/21/22 项交渲染层）
+"""Paper-Reader L2 逐项口径表校验（23 项，第 17/18/21/22 项交渲染层）
 
 用法：
-    python check_l2.py <html> <mineru_clean.md>
+    python check_l2.py <html> <mineru_clean.md> [--evidence=evidence.json]
+                        [--allow-no-evidence] [--terms=...]
 
 设计纪律（照 L1 通则）：
   · 期望值全部按生成逻辑现算，不硬编码任何单篇数字
   · 窗口一律按块边界切（<figure>…</figure>），不用固定字符窗口
   · 图内信息只查 HTML，正文与数字回溯查 mineru_clean.md
+  · 新任务先跑 check_evidence.py；本脚本会自动读取 HTML 同目录的
+    evidence.json，也可用 --evidence=... 显式指定。
+  · 默认必须提供台账（缺台账 → 第 23 项 FAIL）；只有核对历史旧页面时，
+    才显式加 --allow-no-evidence 降级为 WARN。
 """
-import io, re, sys, json
+import io, os, re, sys, json
 
-HP = sys.argv[1]
-MP = sys.argv[2] if len(sys.argv) > 2 else ''
+
+def _cli(argv):
+    evidence = None
+    allow_no_evidence = False
+    positional = []
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a.startswith('--evidence='):
+            evidence = a.split('=', 1)[1]
+        elif a == '--evidence' and i + 1 < len(argv):
+            evidence = argv[i + 1]
+            i += 1
+        elif a == '--allow-no-evidence':
+            allow_no_evidence = True
+        elif a.startswith('--'):
+            # --terms=... and other option flags are handled below.
+            if a.startswith('--terms='):
+                pass
+            else:
+                sys.stderr.write('unknown option ignored: %s\\n' % a)
+        else:
+            positional.append(a)
+        i += 1
+    return evidence, positional, allow_no_evidence
+
+
+_evidence_arg, _positional, _allow_no_evidence = _cli(sys.argv[1:])
+if not _positional:
+    sys.stderr.write(
+        'usage: check_l2.py <html> <mineru_clean.md> [--evidence=evidence.json] '
+        '[--allow-no-evidence]\\n'
+    )
+    sys.exit(2)
+HP = _positional[0]
+MP = _positional[1] if len(_positional) > 1 else ''
+if not _evidence_arg:
+    _candidate = os.path.join(os.path.dirname(os.path.abspath(HP)), 'evidence.json')
+    if os.path.isfile(_candidate):
+        _evidence_arg = _candidate
 
 h = io.open(HP, encoding='utf-8').read()
 full = io.open(MP, encoding='utf-8').read() if MP else ''
@@ -27,7 +70,10 @@ rows = []
 
 
 def rec(no, name, ok, detail):
-    st = None if ok is None else ('PASS' if ok else 'FAIL')
+    if isinstance(ok, str) and ok in ('PASS', 'FAIL', 'WARN'):
+        st = ok
+    else:
+        st = None if ok is None else ('PASS' if ok else 'FAIL')
     rows.append((no, name, st, detail))
 
 
@@ -187,12 +233,37 @@ text = re.sub(r'<[^>]+>', ' ', body)
 text = text.replace('&gt;', '>').replace('&lt;', '<').replace('&amp;', '&').replace('&nbsp;', ' ')
 text = re.sub(r'\s+', ' ', text)
 
-# 三位小数：全文形态唯一可追溯口径，两位形态属四舍五入损失（L2 案例 24）
-# 边界守卫：arXiv 编号 2610.28480 里的 "0.284" 只是子串，不算独立三位小数
-nums3 = sorted(set(re.findall(r'(?<![\d.])\d\.\d{3}(?!\d)', text)))
-miss3 = [x for x in nums3 if x not in full_n]
-rec(12, '关键数字命中且可回溯', not miss3,
-    '三位小数 %d 个，原文缺失 %d %s' % (len(nums3), len(miss3), miss3[:5]))
+# 有证据台账时，由 check_evidence 统一扫描所有数值形态（整数、百分比、
+# 两位小数、多位小数、科学计数法、负值）；只有旧页面才退回三位小数。
+_ev = None
+if _evidence_arg:
+    try:
+        import check_evidence as _ce
+        _ev = _ce.validate(HP, MP, _evidence_arg)
+    except Exception as _exc:
+        _ev = {
+            'ok': False,
+            'errors': ['evidence checker failed: %s' % _exc],
+            'warnings': [],
+            'stats': {},
+        }
+if _ev is not None:
+    _miss = _ev.get('stats', {}).get('missing_page_numbers', [])
+    _num_bad = [
+        e for e in _ev.get('errors', [])
+        if ('number' in e.lower() or 'numeric' in e.lower())
+    ]
+    rec(12, '关键数字（全数值形态，evidence）', not _miss and not _num_bad,
+        '页面数字缺失 %d %s；台账数值问题 %d %s'
+        % (len(_miss), _miss[:5], len(_num_bad), _num_bad[:2]))
+else:
+    # 三位小数：旧页面兼容口径；新任务必须用 check_evidence.py。
+    # 边界守卫：arXiv 编号 2610.28480 里的 "0.284" 只是子串，不算独立三位小数
+    nums3 = sorted(set(re.findall(r'(?<![\d.])\d\.\d{3}(?!\d)', text)))
+    miss3 = [x for x in nums3 if x not in full_n]
+    rec(12, '关键数字命中（旧口径：仅三位小数）', not miss3,
+        '三位小数 %d 个，原文缺失 %d %s'
+        % (len(nums3), len(miss3), miss3[:5]))
 
 # ============ 13 术语回溯原文 ============
 # 术语表必须由调用方按本篇论文指定，禁止内置单篇术语（会产生假 FAIL）
@@ -238,8 +309,8 @@ rec(16, '@media 断点 ≥ 1', n_media >= 1,
     '@media %d 个，断点 %s' % (n_media, sorted(set(bps))))
 
 # ============ 17/18 渲染层 ============
-rec(17, '破图检测', None, '→ 渲染层 render_check.js')
-rec(18, '三视口溢出', None, '→ 渲染层 render_check.js')
+rec(17, '破图检测', None, '→ 渲染层 verify_render.py')
+rec(18, '三视口溢出', None, '→ 渲染层 verify_render.py')
 
 # ============ 19 fig-label 齐全 ============
 n_img = len(re.findall(r'<img[^>]*figure-img|<img', h))
@@ -300,11 +371,27 @@ n_h2 = len(re.findall(r'<h2[^>]*class="[^"]*sec-title', h)) or len(re.findall(r'
 n_h3 = len(re.findall(r'<h3[^>]*class="[^"]*\bsub\b', h))
 rec(21, '目录条目 ↔ 标题数', n_toc_a == n_h2 + n_h3 and n_toc >= 1,
     '目录链接 %d == h2 %d + h3 %d（渲染层再验锚点存在/唯一）' % (n_toc_a, n_h2, n_h3))
-rec(22, '锚点遮挡', None, '→ 渲染层 render_check.js')
+rec(22, '锚点遮挡', None, '→ 渲染层 verify_render.py')
+
+# ============ 23 claim → 证据台账 ============
+if _ev is not None:
+    _errs = _ev.get('errors', [])
+    _st = _ev.get('stats', {})
+    rec(23, 'claim → 证据台账', _ev.get('ok'),
+        'claim %d / 页面 data-claim %d / 错误 %d %s'
+        % (_st.get('claims', 0), _st.get('page_claim_ids', 0),
+           len(_errs), _errs[:2]))
+else:
+    if _allow_no_evidence:
+        rec(23, 'claim → 证据台账', 'WARN',
+            '未提供 evidence.json；--allow-no-evidence 仅作历史页面兼容')
+    else:
+        rec(23, 'claim → 证据台账', False,
+            '未提供 evidence.json；新任务必须生成并运行 check_evidence.py')
 
 # ============ 输出 ============
 print('=' * 88)
-print('L2 逐项口径表（22 项）  %s' % HP.split('/')[-1])
+print('L2 逐项口径表（23 项）  %s' % HP.replace('\\', '/').split('/')[-1])
 print('=' * 88)
 nf = 0
 for no, name, st, detail in rows:
@@ -313,5 +400,5 @@ for no, name, st, detail in rows:
         nf += 1
     print('%2d  %-4s %-32s %s' % (no, mark, name, detail))
 print('-' * 88)
-print('静态项 FAIL = %d；渲染项 4 项见 render_check.js（三视口 + 吸顶 + 锚点遮挡）' % nf)
+print('静态项 FAIL = %d；渲染项 4 项见 verify_render.py（三视口 + 吸顶 + 锚点遮挡）' % nf)
 sys.exit(1 if nf else 0)

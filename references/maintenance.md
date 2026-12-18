@@ -69,3 +69,24 @@ python scripts/update_references.py check
 - 本项目的统一备份目录为 `_skill_backups/Paper-Reader/`；当前台账见该目录的 `README.md` 与 `SHA256SUMS.txt`。早期放在用户目录的备份也复制到这里。
 - 需要回滚时，用目标备份整体替换 skill 目录；保留旧备份，不要就地删改。回滚后运行 `scripts/check_env.py --json` 与 `scripts/update_references.py check` 确认环境与版本一致。
 - 备份是完整快照，至少包含 `SKILL.md`、`references/`、`scripts/`、`requirements*.txt`、`VERSION`、`CHANGELOG.md`。
+
+## 硬约束在格式变化时如何继续生效
+
+页面模板允许演进，但硬约束必须“可执行”，不能只留在说明文字里：
+
+1. 新增/修改一条硬约束时，先判断能否写成脚本判定：
+   - 结构、计数、顺序、数值覆盖 → 落到 `check_l2.py` 或 `check_evidence.py`；
+   - 目录/锚点/溢出/破图 → 落到 `verify_render.py`；
+   - SVG 节点与回路 → 落到 `verify_svg.py`。
+   只有确实无法机械判定的规则，才保留为人工检查，并在 `validation.md` 说明原因。
+2. 如果页面格式变更导致旧校验项失效，不要直接删掉检查：先改期望值算法，再把旧项标为
+   兼容口径或移除，并同步更新 `SKILL.md`、`content.md`、`validation.md`、`scripts.md`
+   和 `CHANGELOG.md`。用 `grep` 查一遍旧条数/旧阈值是否还残留。
+3. 证据契约变化（claim 容器、数字形态、字段）必须同时更新 `references/evidence.md`、
+   `data-claim` 标记、`check_evidence.py` 和 `check_l2.py` 的 12/23 项。
+4. 版本按影响选择：改变输出目录契约或必须迁移的接口 → `major`；
+   新增向后兼容的校验/脚本/证据要求（旧页面可用兼容开关） → `minor`；只修文档或期望值 → `patch`。变更后运行
+   `update_references.py check`、`check_env.py --json`、`check_evidence.py`、
+   `check_l2.py`。
+5. 不允许用“先通过校验再补依据”的方式绕过：证据台账、`data-claim`、数字追溯和
+   渲染校验必须在交付前全部通过。

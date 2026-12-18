@@ -29,6 +29,10 @@
   **不内置任何单篇论文的节点表**；给 `--steps N` 才硬判「序列长度 == 原文环节数」，
   否则只打印自解析出的节点清单供人工对照原文。若清单里出现与本文无关的节点，说明 SVG 混入了别篇内容。
 - `scripts/verify_render.py`: 可选渲染级自查（Python Playwright）。用法 `verify_render.py <html> [--json] [--chrome PATH] [--viewports 1280x900,768x900,420x900]`。检查三视口溢出/破图、目录首屏可见、锚点存在与实际点击后的遮挡；缺少 Playwright 或浏览器时返回 exit 2，交回静态校验。
+- `scripts/check_evidence.py`: **证据台账校验器**（2026-12-18 新增）。用法
+  `check_evidence.py <html> <paper_text.txt> <evidence.json> [--json] [--no-page-numbers]`。
+  校验 claim 纯文本是否落在 `data-claim` 元素内、evidence quote 是否在归一化原文、图/表 evidence 是否有编号与观察、`.conclusion`/`.fig-explain` 是否都有 `data-claim`，并扫描全页所有数字形态是否命中全文或显式 `numbers`。退出码 0 = 通过，1 = 有失败；不会修改文件。
+  字段与失败处置见 [evidence.md](evidence.md)。
 - `scripts/inject_toc.py`: **页内目录注入器**（2026-11-03 新增，配合 Step 4「页面导航」）。
   从 `h2.sec-title` + `h3.sub` 生成目录（桌面左侧竖栏、窄屏顶部横条），补 `id`、注入 CSS/JS，三块用 `PR-TOC` 标记包裹。
   - 幂等：实测连跑 3 次 md5 不变；`--remove` 可整体撤除。
@@ -37,10 +41,10 @@
   - 注入后运行 `python scripts/verify_render.py <html>`：逐条验证锚点存在并实际点击，桌面按侧栏、窄屏按横条分别判遮挡。
   - **存量回填**：`for f in 可视摘要_*/*.html; do python scripts/inject_toc.py "$f"; done`；
     上量前先挑 3 篇加 `--dry-run` 看条目清单（老篇目可能没有 `sec-title` 类名，条目会退化）。
-- `scripts/check_l2.py`: **L2 22 项口径表校验器**（2026-11-03 新增）。用法
+- `scripts/check_l2.py`: **L2 23 项口径表校验器**（2026-11-03 新增；2026-12-18 加入证据台账项）。用法
   `check_l2.py <html> <mineru_clean.md 或抽取全文文本>`。**期望值全部按生成逻辑现算**，不内置任何单篇数字：
   图形计数从 SVG 自解析、图例箭头数按图例区实扫、目录条目数按 `h2.sec-title + h3.sub` 数。
-  第 17/18/21/22 项打印 `REND`，交三视口渲染层（JS）承担；其余 18 项静态判定。
+  自动读取 HTML 同目录 `evidence.json`（或 `--evidence=<path>`）；有台账时第 12 项检查所有数字形态，第 23 项检查 claim→台账；无台账时第 23 项 **FAIL**。仅核对历史旧页面时才可显式加 `--allow-no-evidence`，让第 23 项降级为 WARN、第 12 项回退旧三位小数口径。第 17/18/21/22 项打印 `REND`，交三视口渲染层承担。
   退出码 0 = 全部 PASS，1 = 有 FAIL。
   - **第 6 项注意**：图例箭头条数随图例项数变化（第 29 篇是 3 条：迭代回路 / 参数更新 / 主流程），
     L2 表里写「+2」是下限而非定值，脚本按图例区实扫值算，`marker − 2 ≥ 主干` 亦可通过。

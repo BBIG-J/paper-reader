@@ -185,7 +185,7 @@ lg.append('<path d="M486 %d h44" fill="none" stroke="%s" stroke-width="1.6" mark
 lg.append('<text x="536" y="%d" fill="#33475b">反馈回路</text>' % (PAD_TOP + 17))
 lg.append('<path d="M620 %d h30" fill="none" stroke="%s" stroke-width="1.6" marker-end="url(#aB)"/>' % (PAD_TOP + 13, INK))
 lg.append('<text x="660" y="%d" fill="#33475b">主流程方向</text>' % (PAD_TOP + 17))
-lg.append('<text x="%d" y="%d" text-anchor="end" font-size="11" fill="#7a8b99">共 21 节点 · 13 步骤 · 3 判断 · 2 回路</text>' % (960, PAD_TOP + 17))
+lg.append('<text x="%d" y="%d" text-anchor="end" font-size="11" fill="#7a8b99" data-evidence-ignore="true">共 21 节点 · 13 步骤 · 3 判断 · 2 回路</text>' % (960, PAD_TOP + 17))
 lg.append('</g>')
 body.append('\n'.join(lg))
 

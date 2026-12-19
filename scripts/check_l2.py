@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Paper-Reader L2 逐项口径表校验（23 项，第 17/18/21/22 项交渲染层）
+"""Paper-Reader L2 逐项口径表校验（23 项，第 17/18/22 项交渲染层）
 
 用法：
     python check_l2.py <html> <mineru_clean.md> [--evidence=evidence.json]
@@ -8,7 +8,7 @@
 设计纪律（照 L1 通则）：
   · 期望值全部按生成逻辑现算，不硬编码任何单篇数字
   · 窗口一律按块边界切（<figure>…</figure>），不用固定字符窗口
-  · 图内信息只查 HTML，正文与数字回溯查 mineru_clean.md
+  · 图内数字不在提取全文里硬查，须由 evidence.json 的 figure/table numbers 承载；正文数字回溯查 mineru_clean.md
   · 新任务先跑 check_evidence.py；本脚本会自动读取 HTML 同目录的
     evidence.json，也可用 --evidence=... 显式指定。
   · 默认必须提供台账（缺台账 → 第 23 项 FAIL）；只有核对历史旧页面时，
@@ -364,9 +364,22 @@ else:
     rec(20, '回路标签 vs 节点框 不压盖', not hits,
         '回路标签 %d 个，压盖 %d %s' % (len(LOOP_TXT), len(hits), hits[:2]))
 
-# ============ 21/22 渲染层 ============
+# ============ 21 静态 / 22 渲染层 ============
 n_toc = len(re.findall(r'<div class="toc"[^>]*>', h)) or len(re.findall(r'class="toc"', h))
-n_toc_a = len(re.findall(r'<a href="#[^"]+"', h))
+# Item 21 is about TOC entries only. Count anchors inside the injected TOC
+# block, not unrelated in-page links (back-to-top, footnotes, etc.).
+toc_match = re.search(
+    r'<!--\s*PR-TOC:START\s*-->(.*?)<!--\s*PR-TOC:END\s*-->', h, re.S
+)
+if not toc_match:
+    toc_match = re.search(
+        r"""<(?:nav|div)[^>]*\bclass=["'][^"']*\btoc\b[^"']*["'][^>]*>(.*?)</(?:nav|div)>""",
+        h, re.S | re.I,
+    )
+n_toc_a = (
+    len(re.findall(r'<a\s[^>]*href="#[^"]+"', toc_match.group(1), re.I))
+    if toc_match else 0
+)
 n_h2 = len(re.findall(r'<h2[^>]*class="[^"]*sec-title', h)) or len(re.findall(r'<h2', h))
 n_h3 = len(re.findall(r'<h3[^>]*class="[^"]*\bsub\b', h))
 rec(21, '目录条目 ↔ 标题数', n_toc_a == n_h2 + n_h3 and n_toc >= 1,
@@ -400,5 +413,5 @@ for no, name, st, detail in rows:
         nf += 1
     print('%2d  %-4s %-32s %s' % (no, mark, name, detail))
 print('-' * 88)
-print('静态项 FAIL = %d；渲染项 4 项见 verify_render.py（三视口 + 吸顶 + 锚点遮挡）' % nf)
+print('静态项 FAIL = %d；第 17/18/22 项标记 REND，交 verify_render.py（三视口 + 吸顶 + 锚点遮挡）；第 21 项静态计数，渲染层再核锚点' % nf)
 sys.exit(1 if nf else 0)

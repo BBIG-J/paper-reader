@@ -2,9 +2,9 @@
 
 > 把学术论文 PDF 提炼成单文件 HTML 可视摘要的 Agent Skill。
 
-Paper-Reader 将一篇论文 PDF 转换为浅蓝学术风、中文界面的单页图解摘要：页面使用**裁切后的原论文图表**支撑关键结论与核心指标，自绘 SVG 呈现方法框架，所有 CSS/JS 内联，可直接用任意浏览器打开。输出包含一个 HTML、一个 `figures/` 目录，以及一份用于内部审计的 `evidence.json` 证据台账。
+Paper-Reader 将一篇论文 PDF 转换为浅蓝学术风、中文界面的单页图解摘要：页面使用**裁切后的原论文图表**支撑关键结论与核心指标，自绘 SVG 呈现方法框架，所有 CSS/JS 内联，可直接用任意浏览器打开。输出包含一个 HTML、一个 `figures/` 目录，以及一份用于内部审计的 `evidence.json` 证据台账。抽取全文与中间产物只写入任务专属临时目录，不进入交付目录。
 
-当前版本：**v1.2.0**
+当前版本：**v1.2.4**
 
 ## 功能特性
 
@@ -18,6 +18,7 @@ Paper-Reader 将一篇论文 PDF 转换为浅蓝学术风、中文界面的单�
 - **自绘方法框架 SVG**：实验/机理类论文使用 A 模板，数据/ML 类论文使用 B 模板，覆盖起始节点、步骤、判断、分支、结束节点与反馈回路；反馈回路按原文实际逻辑绘制，不设固定条数。生成后用 `verify_svg.py` 校验。
 - **自动注入页内目录**：运行 `inject_toc.py` 生成并注入目录，桌面端为左侧竖栏，窄屏为顶部横条，可点击跳转。
 - **严格的质量校验**：环境自检、证据台账校验、静态校验、SVG 校验与可选渲染级自查；`check_l2.py` 共 23 项，并自动读取同目录的 `evidence.json`；渲染自查覆盖 1280 / 768 / 420 三个视口，检查横向溢出、破图、元素越界、目录可见性与锚点。
+- **任务隔离与收尾清理**：任务开始时在 `<TMP>` 下建立专属子目录，集中存放抽取全文、裁图、截图与生成脚本；交付成功后只清理该任务目录，校验或交付失败时保留现场。不删除最终 HTML、`figures/`、`evidence.json`、源 PDF、日志与备份。
 - **跨宿主、跨平台**：不依赖固定用户名或盘符，适用于 Codex、Claude Code、Antigravity、DeepSeek Harness (DSH) 等支持脚本执行的 Agent 宿主。
 - **可维护的知识库**：`references/` 内含裁切、内容分析、证据台账、页面结构、SVG、校验、宿主适配、案例库等细则，按需加载；提供可复用的经验回流机制。
 
@@ -56,7 +57,7 @@ python -m playwright install chromium
 
    > 用 paper-reader 技能把这篇论文 PDF 提炼成可视摘要：`path/to/paper.pdf`
 
-3. Agent 会按 `SKILL.md` 的工作流输出到当前工作区下的 `可视摘要_<短主题>_<第一作者><年份>/` 目录，交付**一个 HTML 文件、一个 `figures/` 目录和一份 `evidence.json` 证据台账**，并按顺序执行证据台账校验、静态校验、SVG 校验与渲染自查（浏览器可用时）。`evidence.json` 是内部审计文件，不会铺进摘要页面。
+3. Agent 会按 `SKILL.md` 的工作流输出到当前工作区下的 `可视摘要_<短主题>_<第一作者><年份>/` 目录，交付**一个 HTML 文件、一个 `figures/` 目录和一份 `evidence.json` 证据台账**，并按顺序执行证据台账校验、静态校验、SVG 校验与渲染自查（浏览器可用时）。抽取全文与中间产物只放在任务专属临时目录，校验通过并交付后清理该目录；校验或交付失败时保留现场。`evidence.json` 是内部审计文件，不会铺进摘要页面。
 
 ### 校验脚本一览
 
@@ -90,7 +91,7 @@ python scripts/verify_render.py <html>
 ```text
 paper-reader/
 ├── SKILL.md                 # 技能入口：元数据、工作流与不可违反的规则（Agent 首先读取）
-├── VERSION                  # 当前版本号：1.2.0
+├── VERSION                  # 当前版本号：1.2.4
 ├── CHANGELOG.md             # 版本变更记录
 ├── requirements.txt         # 必需依赖：PyMuPDF、pdfplumber、Pillow
 ├── requirements-render.txt  # 可选渲染自查依赖：playwright
@@ -116,6 +117,13 @@ paper-reader/
 
 ## 版本记录
 
+- **v1.2.4（2026-12-19）**：
+  - 统一题注裁切契约：`extract_figures.py` 与 `mineru_parse.py` 的建议框默认排除原题注；需要保留题注时显式使用 `--include-caption` 或按 `caption_bbox_pt` 下延，并同步修正 `cropping.md`、`scripts.md` 与 MinerU 旧提示。
+  - 明确 `paper_text.txt` 只放任务专属临时目录，不进入交付目录；`SKILL.md` 的 P0 第 4 条补入“目录未首屏可见”。
+  - `check_evidence.py` 改为每个 claim 只使用自身声明的数字，`data-evidence-ignore` 不再隐藏 `.conclusion` / `.fig-explain` claim 容器；`check_l2.py` 第 21 项只统计注入 TOC 内的链接。
+- **v1.2.3（2026-12-19）**：统一 `check_l2.py` 渲染项口径——第 17/18/22 项标记为 `REND`，第 21 项由静态层核对目录条目数；修复 `validation.md` 的表格排版；统一图内数字须写入 `evidence.json` 的 `figure`/`table` 证据 `numbers`。
+- **v1.2.2（2026-12-19）**：同步文档契约，移除 `page-structure.md` 中旧的引用框/复制按钮指令；统一优先级、输出目录命名、反馈回路与任务临时目录清理规则。
+- **v1.2.1（2026-12-19）**：`SKILL.md` 交付步骤新增临时产物清理规则：任务开始时建立专属 `<TMP>` 子目录，校验通过后只清理该目录；校验或交付失败时保留现场，清理失败不阻塞交付，且不删除交付物、源 PDF、日志与备份。
 - **v1.2.0（2026-12-18）**：
   - 新增证据台账 `evidence.json` 与 `scripts/check_evidence.py`，逐条核对页面 claim 与原文 quote / 图 / 表 / metadata；新增 `references/evidence.md` 说明 schema、`data-claim` 标记、数值清洗与失败处置。
   - `check_l2.py` 新增第 23 项并自动读取同目录 `evidence.json`；存在台账时第 12 项改扫整数、百分比、两位小数、负数、科学计数法等全部数值形态；默认要求证据台账，历史页面需显式使用 `--allow-no-evidence`。

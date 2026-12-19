@@ -2,7 +2,7 @@
 name: paper-reader
 description: "paper-reader / 论文可视摘要 / 把论文提炼成可视摘要 / 文献提炼 / PDF 论文总结 / 把论文画成一张图 / 文献速读卡片。把学术论文 PDF 提炼成单文件 HTML 可视摘要：浅蓝学术风、裁切原图、中英双语标题、中文界面；覆盖 PDF 抽取、图形裁切、内容分析、自绘 SVG 流程图与严格布局校验。Machine-independent and host-independent：不使用写死的机器路径或专有工具名，适用于 Codex、Claude Code、Antigravity 及 DSH 等支持脚本执行的 agent。"
 metadata:
-  version: 1.2.0
+  version: 1.2.4
 ---
 
 # Paper-Reader
@@ -23,7 +23,7 @@ metadata:
 - 非中英文论文 → 先翻译再进入流程。
 - 超长综述 / 书章（> 100 页或 > 15 张图表）→ 拆成总览页 + 分主题多页。
 
-输出固定为**一个 HTML + 一个 figures 目录 + 一个 evidence.json（内部审计台账）**，放在当前工作区下以 `可视摘要_<短主题>_<第一作者><年份>/` 命名的文件夹内。
+输出目录只保留**一个 HTML + 一个 figures 目录 + 一个 evidence.json（内部审计台账）**，放在当前工作区下以 `可视摘要_<短主题>_<第一作者><年份>/` 命名的文件夹内。抽取全文文本（`paper_text.txt`）放在本次任务专属临时目录，不进入交付目录。
 
 ## 环境准备（任务开头执行一次）
 
@@ -74,9 +74,9 @@ python -m playwright install chromium   # 或复用 CHROME_PATH 指向的本地�
 | 3 图 ↔ 结论/指标 | 映射表 | 每张图对应一条结论或指标；不硬塞图 | [references/content.md](references/content.md) |
 | 4 页面设计 | 3 大区 + 3.1–3.5 + SVG + 页内目录 | 3.3 有 SVG；目录条目 = 标题数 | [references/page-structure.md](references/page-structure.md)、[references/svg-rules.md](references/svg-rules.md) |
 | 5 写 HTML + 校验 | 单文件 HTML + `figures/` + `evidence.json` | 证据台账校验 + 静态校验 + 可用时渲染自查全通过 | [references/validation.md](references/validation.md) |
-| 6 交付与日志 | 展示最终文件；可选写日志；可选回流 references | 文件可打开；日志（若启用）落盘；回流的条目经证据支持 | 见下 |
+| 6 交付与日志 | 展示最终文件；可选写日志；可选回流 references；清理任务临时目录 | 文件可打开；日志（若启用）落盘；回流的条目经证据支持；临时产物按规则清理或保留 | 见下 |
 
-**开工前自检**：PDF 可读且非扫描版；真实路径存在；版式（单/双栏、光栅/矢量）；图形类型；表格可提取性；论文类型（实验/机理 → 3.3-A，数据/ML → 3.3-B）；是否综述；输出目录已建；环境自检已通过；预估页面是否 > 6 万字符（超长则分段写）；MinerU 是否可用（未配置则直接走常规链路）。脚本与裁切坑见 [references/cropping.md](references/cropping.md)。
+**开工前自检**：PDF 可读且非扫描版；真实路径存在；版式（单/双栏、光栅/矢量）；图形类型；表格可提取性；论文类型（实验/机理 → 3.3-A，数据/ML → 3.3-B）；是否综述；输出目录与任务专属临时目录已建；环境自检已通过；预估页面是否 > 6 万字符（超长则分段写）；MinerU 是否可用（未配置则直接走常规链路）。脚本与裁切坑见 [references/cropping.md](references/cropping.md)。
 
 ## 不可违反的规则
 
@@ -87,8 +87,8 @@ python -m playwright install chromium   # 或复用 CHROME_PATH 指向的本地�
 1. 环境未自检、Python/裁图依赖不可用就开跑。
 2. 裁切不完整（图像块未完全包含）、正文污染 > 0；未经用户要求却裁入原题注。
 3. 图表数字与原文不符；数字无法回溯原文、已核对裁图或 `evidence.json` 的显式声明。
-4. 三视口（1280 / 768 / 420）出现横向溢出或破图；目录遮挡标题/条目锚点失效。
-5. 3.3 缺少必要节点或反馈回路；自绘 SVG 未过 `verify_svg.py`。
+4. 三视口（1280 / 768 / 420）出现横向溢出或破图；目录未首屏可见、遮挡标题或条目锚点失效。
+5. 3.3 缺少原文章节环节，或原文存在的迭代/回退/闭环未画；自绘 SVG 未过 `verify_svg.py`。
 6. 页面缺少 3.1–3.5 任一子节；关键结果未遵循「先图/表、后结论」。
 7. claim 没有 evidence；`.conclusion` / `.fig-explain` 未带 `data-claim`；台账与页面 claim id 对不上。
 
@@ -130,7 +130,7 @@ python -m playwright install chromium   # 或复用 CHROME_PATH 指向的本地�
 
 ## 3.3 自绘 SVG
 
-必须画**全部**原文章节环节：起始节点、步骤节点、判断菱形、分支卡片（如适用）、结束节点、反馈回路。不得把后续步骤降级成图下文字列表。用 Python 生成器（可参考 `scripts/build_flow_svg.py`）累加坐标，不要手写坐标；生成后跑：
+必须画**全部**原文章节环节：起始节点、步骤节点、判断菱形、分支卡片（如适用）、结束节点。原文存在迭代、回退或闭环时，必须把对应反馈回路画全；原文没有闭环则不画，不得为了凑图编造回路。不得把后续步骤降级成图下文字列表。用 Python 生成器（可参考 `scripts/build_flow_svg.py`）累加坐标，不要手写坐标；生成后跑：
 
 ```bash
 python scripts/verify_svg.py <html> --steps <原文环节数>
@@ -140,7 +140,7 @@ SVG 内禁止 `<sub>/<sup>/<br>/<span>`；下标使用 `<tspan>`。回路需独�
 
 ## 内容与数字
 
-- 每个数字先能在抽取全文或已核对裁图中找到，再写入页面。正文数字与图内信息分开校验：图内数字（表格、热图、图内标注）只查 HTML，并注明来源 `Fig.N`；不要在纯文本里查它们。
+- 每个数字先能在抽取全文或已核对裁图中找到，再写入页面。正文数字与图内信息分开校验：图内数字（表格、热图、图内标注）不得在提取全文的纯文本里硬查；它们仍须在 `evidence.json` 的 `figure`/`table` 证据 `numbers` 中声明，并在页面注明来源 `Fig.N`，由 `check_evidence.py` 核对 HTML 与台账。
 - Step 2 同步写 `evidence.json`：每条页面 claim 对应至少一条 `text` / `figure` / `table` / `metadata` evidence；`claim` 是页面最终纯文本，`quote` 是原文原句。**禁止**先写页面再反向补一个原文找不到的引用。规则与 schema 见 [references/evidence.md](references/evidence.md)。
 - 所有 `.conclusion` 与 `.fig-explain` 必须带 `data-claim="C01"`（多个 id 用空格分隔）；页面数字的所有形态（整数、百分数、两位小数、负号、科学计数法）都要能追溯到全文或已核对图/表，不再只查三位小数。
 - 原文自相矛盾时，用 Table + Data availability + 图题 + Discussion 多源交叉，在页面「口径说明」中并列两个口径，不替作者换算。
@@ -181,6 +181,7 @@ SVG 内禁止 `<sub>/<sup>/<br>/<span>`；下标使用 `<tspan>`。回路需独�
 2. 可选日志：若环境支持 `memory_dir`，向其中今天的 `YYYY-MM-DD.md` 追加简短记录（主题、PDF、产物路径、校验结果）。不要再读写任何 IDE 专属的 `MEMORY.md` 路径。
 3. **可选 references 回流**：只有本次发现**可复用的新坑、版式参数或规则**，且有原文、实测或校验证据，才运行 `python scripts/update_references.py add ...` 写入对应 reference（默认 `case-library`）；`--dry-run` 先预览。脚本会追加结构化条目、重建 `references/updates.md`、同步 `CHANGELOG.md`/`VERSION`/`SKILL.md` 版本（默认 patch），重复内容自动去重。不要将一次性任务日志写入 references；维护说明见 [references/maintenance.md](references/maintenance.md)。
 4. 跨项目偏好由用户明确提供时，写入 `memory_dir/MEMORY.md`（若用户启用了记忆），否则只在本次交付中体现。
+5. **临时产物清理（收尾）**：任务开始时在 `<TMP>` 下建立本次任务专属子目录，把全文、裁图、截图、生成脚本及 SVG 中间产物统一放在其中。交付并确认校验通过后，只清理该任务目录；校验失败、交付失败或用户要求排查时保留目录，并在最终说明中给出路径。不得删除最终 HTML、`figures/`、`evidence.json`、源 PDF、日志和备份，也不得清理整个系统临时目录。清理失败（如文件被占用）不阻塞交付，保留现场并说明即可。
 
 ## References（按需加载）
 

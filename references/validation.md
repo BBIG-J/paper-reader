@@ -4,7 +4,7 @@
 
 ### Step 5: Write and verify HTML
 
-1. Write the HTML to the current workspace using a descriptive filename, e.g. `可视摘要_<short_topic>_<FirstAuthorYear>.html`.
+1. Write the HTML, `figures/` and `evidence.json` into the output folder `可视摘要_<短主题>_<第一作者><年份>/` under the current workspace; use a descriptive filename inside it, e.g. `可视摘要_<short_topic>_<FirstAuthorYear>.html`.
    - **长页面主动分段写入**（≥6 万字符就该做，不要等截断才发现）：主文件 Write 到 3.3 结束，其余
      （3.4–04 + 页脚 + `<script>`）写 `_tail.html`，再用 Python `open(...).read()` 拼接：
      `cut = end[:end.rfind('</div>')].rstrip(); h2 = cut + '\n\n' + t`，拼接前 `assert end.endswith('</html>')`。
@@ -61,6 +61,7 @@
 2. 可选日志：向 `memory_dir/YYYY-MM-DD.md` 追加简短记录（由 `PAPER_READER_MEMORY_DIR` 或默认 `<工作区>/.paper-reader/memory` 解析）。
 3. **可选 references 回流**：若本次发现可复用且已有证据的新坑/版式参数，运行 `python scripts/update_references.py add ...` 写入对应 reference；默认去重并 patch 升级版本。一次性任务日志不要写入；维护说明见 [maintenance.md](maintenance.md)。
 4. 用户提供跨项目偏好（字体、配色、版式）时写入 `memory_dir/MEMORY.md`；未启用记忆则只在本次交付中体现。
+5. **清理任务临时目录**：交付并确认校验全部通过后，只清理本次任务专属的 `<TMP>` 子目录；校验失败、交付失败或用户要求排查时保留该目录，并在交付说明中给出路径。不得删除最终 HTML、`figures/`、`evidence.json`、源 PDF、日志和备份，也不得清理整个系统临时目录。规则以 [SKILL.md](../SKILL.md)「交付与日志」第 5 条为准。
 
 ## 假 FAIL 判据总表（跨步骤通用）
 
@@ -72,7 +73,7 @@
 | 2 | path 坐标越界 | 未按 SVG 命令语义取值 | 报错坐标如 `M290 1680`：1680 是 **y**，应与 VH 比 | `H`→比 VW，`V`→比 VH，`M`/`L`→成对交替 |
 | 3 | `viewBox` 数量 ≠ 1 | `<defs>` 里的 marker 也带 `viewBox="0 0 10 10"` | `svg.count('viewBox')` = 2 但 `<svg` 只有 1 个 | 改用 `re.findall(r'<svg[^>]*viewBox', svg)` |
 | 4 | 标签未闭合 | SVG 标签未进 void 集合 | 报错标签名是 `path/circle/rect/line/...` | 补 void 集合，不改页面 |
-| 5 | 关键数字未命中（图内数字） | 数字只标在图里，全文纯文本不存在 | `full.count(num) == 0` 但裁切图里肉眼可见 | 移入「图内信息」组，只查 HTML 并注明 `Fig.N` |
+| 5 | 关键数字未命中（图内数字） | 数字只标在图里，全文纯文本不存在 | `full.count(num) == 0` 但裁切图里肉眼可见 | 写入 `evidence.json` 的 `figure`/`table` 证据 `numbers`，页面注明 `Fig.N`；不要进 `text` 组 |
 | 6 | 长 token 溢出 | `re.findall(r'\S+')` 把整句中文当一个 token | 命中的「token」是中文长句 | 换拉丁字符集正则，阈值 60 |
 | 7 | 术语未命中（中文化） | 页面已中文化，英文原词不存在 | `html.count('quartile') == 0` 但页面有「四分位」 | HTML 补注英文原词：`四分位（quartile）` |
 | 8 | 术语未命中（断行） | PDF 连字符换行把词切开 | 在全文里搜 `mov-` 能搜到 `mov-\ning` | 先 `re.sub(r'-\s*\n\s*','',full)` 再比 |
@@ -115,7 +116,7 @@
 1. **先分流：真问题还是口径问题。** 实测 6 项 FAIL 里 4 项是口径问题（图内数字 ×3 + 中文长句 ×1）、2 项是真问题。**口径问题修校验表/正则，真问题修 HTML**——混着改会把页面越改越偏。
 2. **期望值按生成逻辑现算，禁止凭记忆或照抄设计稿。** 期望值算错的代价远大于实测值算错：初版照抄设计稿写「20 个图形节点」而实际 STAGES 只有 19 个，白跑一轮。
 3. **口径要贴「实际呈现形态」，不贴原文形态。** 正文中文化后英文原词根本不会出现。写表前先 `h.count(k)` 自测，只把命中 ≥1 的串放进表。
-4. **三类信息必须分开校验**：① 正文字符串（查**重排后**的全文）② 图内信息（只查 HTML，并注明来源 `Fig.N`）③ 渲染结果（三视口 JS）。混成一组必然假 FAIL。
+4. **三类信息必须分开校验**：① 正文字符串（查**重排后**的全文）② 图内信息（写入 `evidence.json` 的 `figure`/`table` 证据 `numbers`，页面注明 `Fig.N`，不在正文 `text` 组硬查）③ 渲染结果（三视口 JS）。混成一组必然假 FAIL。
 5. **窗口按块边界切，不用固定字符窗口。** `<figure>…</figure>`、`class` 含 `contrib`/`limit` 的容器这类块级边界是唯一可靠判据；任何「N 字符内找某串」的写法都会因内容长度变化而假 FAIL。
 
 ### L2 逐项口径表（期望值怎么算）
@@ -142,7 +143,6 @@
 | 18 | 三视口溢出 | 文档级 `scrollWidth === clientWidth`；元素级向上查祖先链再判 | 装饰伪元素假溢出；`.table-wrap` / `.svg-wrap` 被误报 | 祖先链过滤 + 读 `getComputedStyle().overflowX` |
 | 19 | 图号 chip 齐全 | 每张裁切**图**恰 1 个 `class="fig-label"`；表格用 `class="fig-label t"`。**期望值 = 图数，不含表** | 把表格 label 一并计数 → 编号「重复」（实测 17 图 + 4 表 = 21 个，Table 1–4 与 Fig.1–4 撞号） | 按 class 是否含 `t` 分组计数，图的期望值只数非 `t` 项 |
 | 20 | 回路标签 vs 节点框 相交 | 只对**回路标签**做检测，命中数必须为 0 | **绿色回路标签 `GREEN['l'] = #1d6b3a` 与绿色节点副标题同色**（副标题用 `c['l']`），按 fill 筛会把节点副标题一起捞进来——实测 12 个里 4 个是假的，且它们本就在框内 `hit=1` 理所当然 | **按文本内容精确匹配回路标签清单**（`WANT = [...]`），不要只靠 fill 颜色 |
-
 | 21 | 目录条目 ↔ 锚点 | 条目数 == `h2.sec-title` 数 + `h3.sub` 数（h2 复用父 section id 时不减）；每个 `href="#x"` 都要有 `getElementById(x)`；`id` 全局唯一 | ① h2 复用 `<section id="overview">` → 条目指向 section，数量仍对齐 ② 老篇目没有 `sec-title` 类名 → 用 `h2` 兜底再数 | 用 `querySelectorAll('.toc a')` 与 `[id]` 实查，不数 HTML 源码 |
 | 22 | 锚点遮挡 | **分两种形态**：① 侧栏模式判 `nav.right ≤ 目标.left`（横向不压正文），跳转后 `目标.top` 实测 22（`scroll-margin-top:22px`）；② 横条模式判 `目标.top ≥ 吸顶条 height`（实测 58 ≥ 44） | ① 拿横条判据套侧栏：`top=22 < navH=258` 会误判「被遮挡」 ② **平滑滚动未结束就测**，`scroll-behavior:smooth` 下页面长 1.8 万 px，1.5 s 才稳定 | 先判形态（`nav.right <= 正文.left + 1` 即侧栏），再选判据；轮询 `scrollY` 连续 3 次不变（间隔 200 ms，上限 6 s）后才测 |
 | 23 | claim → 证据台账 | 每个 `.conclusion` / `.fig-explain` 带 `data-claim`；页面 id 与 `evidence.json` claim 双向一致；claim 纯文本出现在对应元素；`text.quote` 在归一化原文；图/表 evidence 有编号与 observation；全页数字全形态可追溯；**无台账 = FAIL**（历史页面显式 `--allow-no-evidence` 才降级 WARN） | ① quote 跨行/连字符导致找不到 → 先归一化；② claim 写的是一句改写而页面是另一句 → 两处同步；③ 图表数字只在裁图里 → 补 figure/table `numbers`，不要塞进 text 组；④ 生成图例统计（节点数/步骤数）被当论文数字 → 给生成文本 `data-evidence-ignore="true"`；⑤ claim 含 `<sub>`/`<sup>` → 校验按 NFKC + 去空白比对，台账 claim 可写渲染后的 `LiFePO4` / `Å3` | 用 `check_evidence.py` 看首个错误；先修原文证据，再修页面/台账；不能删掉 evidence 来“通过” |

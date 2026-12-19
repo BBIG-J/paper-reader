@@ -2,6 +2,36 @@
 
 本文件记录 Paper-Reader 的版本变更。版本号遵循 Semantic Versioning：patch 用于 references 更新、文档修正和小型修复；minor 用于向后兼容的新能力；major 用于需要迁移的工作流或接口变更。
 
+## [1.2.4] - 2026-12-19
+
+### Fixed
+
+- 统一题注裁切契约：`extract_figures.py` 与 `mineru_parse.py` 的建议框默认排除原题注；同步修正 `cropping.md` 三处旧说明、`scripts.md` 与 MinerU 旧提示，需要保留题注时显式使用 `--include-caption` 或按 `caption_bbox_pt` 下延。
+- 明确抽取全文（`paper_text.txt`）只放任务专属临时目录，不进入交付目录；同步修改 `SKILL.md` 输出约定与 `evidence.md` 第 16 行措辞，校验命令仍保留全文路径参数。
+- `SKILL.md` 的 P0 第 4 条补入“目录未首屏可见”；`verify_render.py` 现有首屏检查不变。
+- `check_evidence.py` 改为每个 claim 只使用自身声明数字，不再复用其他 claim 的声明；`data-evidence-ignore` 不再隐藏 `.conclusion` / `.fig-explain` claim 容器。
+- `check_l2.py` 第 21 项只统计注入 TOC 内的链接，不再误收全页其他 `#` 锚点。
+
+## [1.2.3] - 2026-12-19
+
+### Fixed
+
+- 统一 `check_l2.py` 的渲染项口径：第 17/18/22 项标记 `REND`，第 21 项由静态层核对目录条目数；同步修正 docstring、页脚与 `scripts.md`，并删除 `scripts.md` 中把 `marker − 2 ≥ 主干` 误归给 `check_l2.py` 的旧说明。
+- 删除 `references/validation.md` L2 表第 20–21 行之间的空行，恢复 21–23 行同表渲染。
+- 统一图内数字口径：`SKILL.md`、`validation.md` 与 `check_l2.py` 均改为要求写入 `evidence.json` 的 `figure`/`table` 证据 `numbers`，不再表述为“只查 HTML”。
+
+## [1.2.2] - 2026-12-19
+
+### Fixed
+
+- 同步 1.2.0/1.2.1 之后的文档契约：移除 `page-structure.md` 中旧「引用框/复制按钮」指令；优先级统一引用 `SKILL.md`；将任务临时目录清理规则同步到工作流、开工清单与 `validation.md` Step 6；输出目录改为 `可视摘要_<短主题>_<第一作者><年份>/`；澄清反馈回路只在原文存在时绘制，并同步 P0 措辞。
+
+## [1.2.1] - 2026-12-19
+
+### Changed
+
+- `SKILL.md` 交付步骤新增临时产物清理规则：任务开始时建立专属 `<TMP>` 子目录，校验通过后仅清理该目录；校验或交付失败时保留现场，清理失败不阻塞交付，且不得删除最终 HTML、`figures/`、`evidence.json`、源 PDF、日志和备份。
+
 ## [1.2.0] - 2026-12-18
 
 ### Added

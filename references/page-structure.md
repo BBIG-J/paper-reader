@@ -182,7 +182,6 @@ python scripts/inject_toc.py <html路径> --remove    # 整体移除
   - Use `font-size: clamp(...)` for titles so they scale down on narrow screens without clipping
 - Cropped figures (`<img src="figures/xxx.png">`) each matched to a key conclusion/metric, with an annotated caption below
 - Contributions & limitations in a two-column layout
-- Citation box with copy button (small inline JavaScript allowed)
 - Footer with source pills
 
 **Figure annotation rules (every cropped figure must have):**
@@ -199,13 +198,12 @@ python scripts/inject_toc.py <html路径> --remove    # 整体移除
 4. Text: set `word-wrap: break-word;` on body and long text blocks.
 5. Responsive breakpoints:
    - `@media (max-width: 768px)`: reduce padding, stack two-column grids, make tables scrollable.
-   - `@media (max-width: 480px)`: stack metric cards 2 per row, move citation button below text.
-6. Citation box: add right padding or reserve space for the copy button so the text is not overlapped; use `word-break: break-word;`.
-7. Section cards: add `overflow: hidden;` to prevent child elements from breaking rounded corners.
-8. Long unbreakable tokens (DOI / 长数字 / 连字符串) inside a **fixed-width grid cell**: `overflow-wrap: anywhere`
+   - `@media (max-width: 480px)`: stack metric cards 2 per row.
+6. Section cards: add `overflow: hidden;` to prevent child elements from breaking rounded corners.
+7. Long unbreakable tokens (DOI / 长数字 / 连字符串) inside a **fixed-width grid cell**: `overflow-wrap: anywhere`
    会在此类值上断出**孤立单字符**（DOI 尾部的 `w` 单独占一行）。给该值单加一个小字号类
    `.v.long{font-size:12px; letter-spacing:-.15px;}` 让它单行容纳，比放任折行更整洁（判定用 `Range.getClientRects().length`）。
-9. **TOC（页内目录，2026-11-03 新增）**：实际样式由 `scripts/inject_toc.py` 注入，不要手写一份覆盖它：
+8. **TOC（页内目录，2026-11-03 新增）**：实际样式由 `scripts/inject_toc.py` 注入，不要手写一份覆盖它：
    - 桌面（≥961px）：`.wrap` 为 `grid-template-columns:198px minmax(0,1fr)`，目录在左列，`position:sticky; top:14px; z-index:50`，`grid-row:1/span 200`；
    - 窄屏：`.wrap` 回落 `display:block`，目录变顶部横条、`ol` 横向滚动；
    - 锚点用 `section[id],h2[id],h3.sub[id]{scroll-margin-top:58px}`（窄屏）与桌面 `22px`；
@@ -216,13 +214,7 @@ Use cropped original figures for illustrations. No external fonts or libraries; 
 
 ## Style and quality rules
 
-**约束优先级（全文通用，先读这段）**：本 skill 用了大量「必须 / 严禁 / 不要 / 务必」。它们**不是同一权重**，按三级解读：
-
-- **P0 —— 违反即交付失败，无例外**：占位符未解析就开跑；裁切不完整（图像块 ⊄ 裁切框 / 正文污染 > 0）；图表数字与原文不符；三视口出现横向溢出或破图；自绘 SVG 缺步骤或缺回路。
-- **P1 —— 违反会返工，但可救**：图号 chip 缺失或错位；关键结果未遵循「先图/表、后结论」；3.3 用错 A/B 模板；页面漏掉 3.1–3.5 任一子节。
-- **P2 —— 风格偏好，可权衡**：配色细节、字号、卡片圆角、文案措辞、图例摘要的措辞长短。
-
-遇到两条约束冲突时，**按 P0 > P1 > P2 取舍**，不要在 P2 上反复改；P0 项一律不得以「版面更好看」为由妥协。
+**约束优先级（全文通用，先读这段）**：P0/P1 的完整定义与清单以 [SKILL.md](../SKILL.md)「不可违反的规则」为准；本文件不重复维护优先级列表，避免与主文件漂移。页面结构与样式相关的 P2 偏好（配色细节、字号、卡片圆角、文案措辞、图例摘要长短）可在此处权衡。
 
 - Light-blue academic journal style with deep blue (#1e5b8c) primary, soft blue backgrounds, and white cards.
 - Figure-based: use cropped original figures matched to key conclusions and core metrics, each annotated with a label chip (Fig.N) and a detailed explanation of the conclusion it substantiates（无需标注原文来源/章节位置）；关键结果遵循「先图/表、后结论」。

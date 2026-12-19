@@ -202,16 +202,21 @@ def parse_page(path):
     claims = {}
     claim_containers = []
 
-    def walk(node, skipped=False):
-        skip = (
+    def walk(node, skipped=False, ignored=False):
+        # data-evidence-ignore only hides generated copy from page-wide number
+        # scanning. It must NOT hide a claim container or its claim from the
+        # evidence check (that would let an author silently switch off the
+        # required .conclusion/.fig-explain coverage).
+        structural = (
             skipped
             or node.tag in SKIP_TAGS
             or "toc" in classes(node)
             or "footer" in classes(node)
             or node.attrs.get("aria-hidden") == "true"
-            or node.attrs.get("data-evidence-ignore") == "true"
         )
-        if not skip:
+        ignored = ignored or node.attrs.get("data-evidence-ignore") == "true"
+        visible_skip = structural or ignored
+        if not structural:
             claim = (node.attrs.get("data-claim") or "").strip()
             if claim:
                 ids = claim.replace(",", " ").split()
@@ -227,10 +232,10 @@ def parse_page(path):
                 )
         for child in node.children:
             if isinstance(child, str):
-                if not skip and node.tag not in SKIP_TAGS:
+                if not visible_skip and node.tag not in SKIP_TAGS:
                     visible.append(child)
             else:
-                walk(child, skip)
+                walk(child, structural, ignored)
 
     walk(parser.root)
     return {
@@ -307,6 +312,7 @@ def validate(html_path, source_path, evidence_path, *, page_numbers=True):
             errors.append("%s.evidence must be a non-empty list" % cid)
             evidence = []
         claim_by_id[cid] = claim
+        claim_declared = set()
 
         for j, ev in enumerate(evidence, 1):
             ewhere = "%s.evidence[%d]" % (cid, j)
@@ -356,11 +362,14 @@ def validate(html_path, source_path, evidence_path, *, page_numbers=True):
             # (for example an IF badge). They are accepted as declared values.
             if typ == "metadata" and ev.get("quote"):
                 declared.update(numbers_in(str(ev.get("quote")), clean=True))
+            claim_declared.update(declared)
             declared_by_type[typ].update(declared)
             allowed_nums.update(declared)
 
         claim_nums = set(numbers_in(claim_text, clean=True))
-        missing_claim_nums = sorted(claim_nums - allowed_nums)
+        # Numbers declared by a different claim must not silently authorize
+        # this claim. Page-wide scanning still uses the accumulated allowed_nums.
+        missing_claim_nums = sorted(claim_nums - (source_nums | claim_declared))
         if missing_claim_nums:
             errors.append(
                 "%s has number(s) with no text/figure/table/metadata source: %s"

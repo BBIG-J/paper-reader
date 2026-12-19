@@ -12,12 +12,14 @@ PDF 图表裁切提取器（迁移自 daily-literature-poster 的 extract_pdf.py
 3. label 优化：英文输出 "Fig.N"，中文输出 "图N"，不再出现 "图.3" 之类的不自然写法
 
 用法:
-  python extract_figures.py <pdf_path> --output <output_dir> [--max-pages 15] [--dpi 250]
+  python extract_figures.py <pdf_path> --output <output_dir> [--max-pages 15] [--dpi 250] [--include-caption]
 
 产出:
   <output_dir>/figures/page_N_full.png       整页渲染图（上下文参考）
   <output_dir>/figures/page_N_figure_M.png   精确裁切的图表
   <output_dir>/extraction_summary.json       图表清单（含 page/label/section/caption）
+
+默认不含原题注；只有显式加 `--include-caption` 才把题注裁入。
 """
 import argparse
 import json
@@ -169,7 +171,7 @@ def merge_nearby_bboxes(bboxes, threshold=MERGE_THRESHOLD):
     return [tuple(m) for m in merged]
 
 
-def get_figure_regions_pdfplumber(page, page_w, page_h, text_words) -> list[dict]:
+def get_figure_regions_pdfplumber(page, page_w, page_h, text_words, include_caption=False) -> list[dict]:
     """用 pdfplumber 获取精确的图表区域（含图注锚定与文字密度过滤）"""
     regions = []
 
@@ -218,9 +220,12 @@ def get_figure_regions_pdfplumber(page, page_w, page_h, text_words) -> list[dict
         # 图注锚定（先于文字密度过滤）：caption 紧接在 bbox 下方
         cap_label = None
         cap_text = ""
+        cap_top = None
         for cap in captions:
             if cap["top"] >= y1 - 10 and cap["top"] <= y1 + 60:
-                y1 = max(y1, cap["bottom"])
+                cap_top = cap["top"]
+                if include_caption:
+                    y1 = max(y1, cap["bottom"])
                 cap_label = cap["label"]
                 cap_text = cap["text"]
                 break
@@ -241,6 +246,8 @@ def get_figure_regions_pdfplumber(page, page_w, page_h, text_words) -> list[dict
         y0 = max(0, y0 - CROP_PADDING)
         x1 = min(page_w, x1 + CROP_PADDING)
         y1 = min(page_h, y1 + CROP_PADDING)
+        if cap_top is not None and not include_caption:
+            y1 = min(y1, cap_top - 4)
 
         w, h = x1 - x0, y1 - y0
         if w * h < MIN_FIG_AREA:
@@ -257,7 +264,7 @@ def get_figure_regions_pdfplumber(page, page_w, page_h, text_words) -> list[dict
     return valid
 
 
-def extract_figures(pdf_path, output_dir, max_pages=15, dpi=250):
+def extract_figures(pdf_path, output_dir, max_pages=15, dpi=250, include_caption=False):
     """主流程：整页渲染 + pdfplumber 版面分析 + PyMuPDF 精确裁切"""
     fig_dir = Path(output_dir) / "figures"
     fig_dir.mkdir(parents=True, exist_ok=True)
@@ -299,7 +306,9 @@ def extract_figures(pdf_path, output_dir, max_pages=15, dpi=250):
         page_w = float(plumb_page.width)
         page_h = float(plumb_page.height)
         text_words = plumb_page.extract_words()
-        regions = get_figure_regions_pdfplumber(plumb_page, page_w, page_h, text_words)
+        regions = get_figure_regions_pdfplumber(
+            plumb_page, page_w, page_h, text_words, include_caption=include_caption
+        )
 
         for i, region in enumerate(regions[:6]):
             try:
@@ -344,6 +353,10 @@ def main():
     parser.add_argument("--output", "-o", required=True, help="输出目录")
     parser.add_argument("--max-pages", type=int, default=15)
     parser.add_argument("--dpi", type=int, default=250)
+    parser.add_argument(
+        "--include-caption", action="store_true",
+        help="把原题注一并裁入（默认排除；仅用户明确要求时使用）",
+    )
 
     args = parser.parse_args()
     output_dir = Path(args.output)
@@ -354,7 +367,10 @@ def main():
         return
 
     print("🖼️  图表裁切提取（pdfplumber+PyMuPDF）...")
-    result = extract_figures(args.pdf_path, str(output_dir), args.max_pages, args.dpi)
+    result = extract_figures(
+        args.pdf_path, str(output_dir), args.max_pages, args.dpi,
+        include_caption=args.include_caption,
+    )
     s = result["stats"]
     print(f"   → 整页渲染 {s['full_renders']} 页, 精确裁切 {s['cropped']} 张图表")
 

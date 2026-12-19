@@ -8,12 +8,12 @@
   产出 7 个规整中间件（见 Step 1 · 可选增强）。服务地址由 `--url` 或环境变量 `PAPER_READER_MINERU_URL` 提供；未配置时跳过该分支，不影响主流程。
   - 档位默认 `standard`——`flash` 无表格无公式，`advanced` 会把表降级成管道表（实测）。
   - 内部先试 urllib（自定义 UA），被 403 时自动回退 `curl`；同文件二次提交命中 sha256 会复用 file_id。
-  - **裁图仍归 fitz**：它只给建议框，不给像素；`suggest_clip_pt` 可能包含题注，落地裁切时按本 skill 默认规则排除题注。
+   - **裁图仍归 fitz**：它只给建议框，不给像素；`suggest_clip_pt` 默认不含题注，落地裁切时按本 skill 默认规则排除题注。
 - `scripts/check_env.py`: 环境自检。`--parser` 额外探活 MinerU（不加则**完全不发网络请求**），
   `--json` 输出的 `status.parser_available` 可直接分支；同时检测 Python 依赖与可用浏览器，只提供检测结果和安装建议，不修改环境。
 - `scripts/extract_pdf_text.py`: helper to extract text and tables from large PDFs using `pdfplumber`.
 - `scripts/extract_pdf_text_fitz.py`: fallback helper using PyMuPDF for double-column or scrambled PDFs.
-- `scripts/extract_figures.py`: helper to crop figures from PDFs (pdfplumber + PyMuPDF), producing `figures/` and `extraction_summary.json` with page / label / section / caption. 依赖文字密度启发式，复杂版式容易裁错——**优先用 `crop_figures_bbox.py`**。
+- `scripts/extract_figures.py`: helper to crop figures from PDFs (pdfplumber + PyMuPDF), producing `figures/` and `extraction_summary.json` with page / label / section / caption. 默认**排除原题注**；需要题注时加 `--include-caption`。依赖文字密度启发式，复杂版式容易裁错——**优先用 `crop_figures_bbox.py`**。
 - `scripts/crop_figures_bbox.py`: **首选裁切脚本**。按 PDF 真实图像块 bbox + 同栏题注定位，自动识别图号，逐张核对"图像块 ⊆ 裁切框"，输出 `figures_manifest.txt` 清单。
   默认**排除原题注**；需要连同题注一起裁时加 `--include-caption`。
 - `scripts/crop_figures_caption.py`: **矢量图论文专用裁切脚本**。当正文图为矢量（`type==1` 图像块法失效，
@@ -44,10 +44,11 @@
 - `scripts/check_l2.py`: **L2 23 项口径表校验器**（2026-11-03 新增；2026-12-18 加入证据台账项）。用法
   `check_l2.py <html> <mineru_clean.md 或抽取全文文本>`。**期望值全部按生成逻辑现算**，不内置任何单篇数字：
   图形计数从 SVG 自解析、图例箭头数按图例区实扫、目录条目数按 `h2.sec-title + h3.sub` 数。
-  自动读取 HTML 同目录 `evidence.json`（或 `--evidence=<path>`）；有台账时第 12 项检查所有数字形态，第 23 项检查 claim→台账；无台账时第 23 项 **FAIL**。仅核对历史旧页面时才可显式加 `--allow-no-evidence`，让第 23 项降级为 WARN、第 12 项回退旧三位小数口径。第 17/18/21/22 项打印 `REND`，交三视口渲染层承担。
+  自动读取 HTML 同目录 `evidence.json`（或 `--evidence=<path>`）；有台账时第 12 项检查所有数字形态，第 23 项检查 claim→台账；无台账时第 23 项 **FAIL**。仅核对历史旧页面时才可显式加 `--allow-no-evidence`，让第 23 项降级为 WARN、第 12 项回退旧三位小数口径。第 17/18/22 项打印 `REND`，交三视口渲染层承担；第 21 项由静态层核对目录条目数，渲染层再核锚点存在/唯一。
   退出码 0 = 全部 PASS，1 = 有 FAIL。
   - **第 6 项注意**：图例箭头条数随图例项数变化（第 29 篇是 3 条：迭代回路 / 参数更新 / 主流程），
-    L2 表里写「+2」是下限而非定值，脚本按图例区实扫值算，`marker − 2 ≥ 主干` 亦可通过。
+    脚本按图例区实扫并校验精确等式 `marker = 主干 + 回路 + 图例箭头`；L2 表里的「+2」只是图例示意。
+    `marker − 2 ≥ 主干` 这种「下限」口径只属于 `verify_svg.py`，不属于 `check_l2.py`。
   - **第 7 项白名单**：三选一（class 关键词 ∪ 祖先 `.two-col` ∪ 节标题含贡献/局限/结论…），
     见假 FAIL 第 31 条。
 - `scripts/update_references.py`: **references 更新与版本维护**（2026-12-18 新增）。

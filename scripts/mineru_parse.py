@@ -401,7 +401,7 @@ def build_figures(middle):
       若题注先于图块出现（pending 为空），记作 hint 交给紧随其后的图块。
     题注可能是 `chart_caption` / `image_caption`，也可能是普通 `text` 段落
     （实测本文 Fig.7 就属于后者），两类都要认。
-    并集框只作 fitz 裁切的**初值**：不含题注，下游需下延到题注末行并留 4~8pt 余量。
+    并集框只作 fitz 裁切的**初值**：不含题注。下游默认把下界停在题注首行上方 4pt；仅在用户明确要求保留题注时，再按 caption_bbox_pt 下延到题注末行并留 4~8pt 余量。
     """
     figs, pending, hint = [], [], None
 
@@ -501,11 +501,12 @@ def build_figures(middle):
 
 
 def _suggest_clip(figs, page_pt):
-    """根据「图并集 ∪ 题注框」给出建议裁切框，并夹回所在栏。
+    """根据图并集与题注框给出建议裁切框，并夹回所在栏。
 
     MinerU 的图 bbox 只框绘图区，**不含坐标轴标签与题注的横向范围**——
     实测 Fig.2 / Fig.4 直接外扩 4pt 会把 `(a)` 和题注首尾字母切掉。
-    因此横向取「图并集 ∪ 题注」后再夹回所在栏，纵向也把题注纳入。
+    因此横向取「图并集 ∪ 题注」后再夹回所在栏。纵向默认只取图并集，
+    **不把题注纳入**；只有需要保留原题注的调用方，才按 caption_bbox_pt 自行下延。
 
     单栏夹取用页宽比例而非写死 306：左栏上界 0.495W、右栏下界 0.505W，
     中间 1% 留作栏缝缓冲。跨栏图不夹。
@@ -526,7 +527,6 @@ def _suggest_clip(figs, page_pt):
     x0, y0, x1, y1 = fig
     if cap:
         x0, x1 = min(x0, cap[0]), max(x1, cap[2])
-        y1 = max(y1, cap[3])
     x0, y0, x1, y1 = x0 - CLIP_PAD, y0 - CLIP_PAD, x1 + CLIP_PAD, y1 + CLIP_PAD
     if col == "left":
         x0, x1 = max(0.0, x0), min(x1, LEFT_EDGE + 6)
@@ -585,7 +585,7 @@ def write_manifest(path, info, blocks, tables, figs, raw, dt):
         lines.append("%*s%s" % (W, "", (t["caption"] or "")[:70]))
     lines.append("")
     lines.append("-" * 66)
-    lines.append("图（%d 组；框为子图并集，不含题注，仅供 fitz 定框做初值）" % len(figs))
+    lines.append("图（%d 组；并集框与建议框均不含题注，仅供 fitz 定框做初值）" % len(figs))
     lines.append("-" * 66)
     for f in figs:
         bb = f["bbox_pt"] or [0, 0, 0, 0]
@@ -600,7 +600,7 @@ def write_manifest(path, info, blocks, tables, figs, raw, dt):
             lines.append("%*s%s" % (W, "", f["caption"][:70]))
     lines.append("")
     lines.append("提示：图片像素必须由 PyMuPDF 以 300dpi 渲染，服务端内嵌图仅约 150dpi 且已被拆成子图。")
-    lines.append("      裁切直接取「建议框」即可；若需原图不外扩，改用「并集」再自行加边距与题注下延。")
+    lines.append("      默认直接取「建议框」（不含题注）；若需原题注，再按 caption_bbox_pt 下延到题注末行。")
     with open(path, "w", encoding="utf-8") as fh:
         fh.write("\n".join(lines) + "\n")
 

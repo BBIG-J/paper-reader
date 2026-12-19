@@ -116,7 +116,7 @@ python scripts/mineru_parse.py <pdf路径> --out <输出目录>
 3. If `pdfplumber` output is scrambled due to double-column layout, fall back to PyMuPDF (`fitz`) extraction:
    - Install: `python -m pip install PyMuPDF -q`
    - Extract text and tables page by page.
-4. Extract figures with the bundled script `scripts/extract_figures.py`:
+4. Extract figures with the bundled script `scripts/extract_figures.py` (默认不含原题注；只有显式加 `--include-caption` 才包含):
    ```bash
    python scripts/extract_figures.py <pdf_path> --output <out_dir> --max-pages 15
    ```
@@ -133,7 +133,7 @@ python scripts/mineru_parse.py <pdf路径> --out <输出目录>
 
    **「更大范围但完整」裁切法（用户要求：尽量保留更大范围，但必须确保不显示不完整）**：
    自动裁切图不完整时，改用 fitz 手工精确裁切——用 `page.search_for("Fig. N")` 定位 caption 起点 y，用 `page.get_text("dict")` 按 y 列出 caption 完整行数，
-   取「caption 最后一行 y + 3pt」作下边界、「上方相邻内容（上一图 caption / 表格）终止 y + 3pt」作上边界，x 放宽到 55–545（保留轴标签），DPI 提到 220。
+   取「caption 首行 y − 4pt」作下边界（**默认不含原题注**）、「上方相邻内容（上一图 caption / 表格）终止 y + 3pt」作上边界，x 放宽到 55–545（保留轴标签），DPI 提到 220；仅在用户明确要求保留原题注时，才把下边界改为「caption 最后一行 y + 3pt」。
    **注意 fitz 的 y 坐标是 top-origin（与 PNG 一致，非 PDF 标准的 bottom-origin）**，`search_for` 返回的 y 可直接用于 `get_pixmap(clip=fitz.Rect(x0,y0,x1,y1))`。
 
    **首选方案：图像块 bbox + 同栏题注定位（比 search_for 更可靠，优先使用）**
@@ -170,8 +170,8 @@ python scripts/mineru_parse.py <pdf路径> --out <输出目录>
        scripts/crop_figures_caption.py <pdf路径> <输出目录> --dpi 220
    ```
    该脚本用 caption 块锚定：找 text 以 `Figure N.` 或 `Fig. N |` 开头、且行 x0 < 90 的题注块
-   （真 caption 在左栏起始），下边界 = caption 末行 + 3pt，上边界 = `max(--top, 内容最小 y - 8)`，
-   x 取 [46,548] 全宽，输出同 `figures_manifest.txt`。
+   （真 caption 在左栏起始），默认下边界 = caption 首行 y − 4pt（不含题注；`--include-caption` 时才到 caption 末行 + 3pt），
+   上边界 = `max(--top, 内容最小 y - 8)`，x 取 [46,548] 全宽，输出同 `figures_manifest.txt`。
    - **A4 单栏（Nature 系）**：caption 格式是 `Fig. N | Title`（带竖线），图在页面上部（y≈48.8 起），
      caption 紧随其下。必须加 `--top 46`（默认已是 46），否则上边界被抬到 68 会**切掉图顶约 20pt**。
      **注意 Nature 系并非都是单栏**：Nature Machine Intelligence 等为**双栏**（页宽 595pt、栏分隔线 x≈306），
@@ -235,9 +235,8 @@ python scripts/mineru_parse.py <pdf路径> --out <输出目录>
      判据：先看 `wide = (x1-x0) > 250`，再检查图块 x 是否被限制在单栏内。
    - **正文污染检测（比「完整=True」更可靠）**：定义矩形 overlap 函数，把「连续 ≥3 行且行宽 >180pt 的文字块」判为正文块，
      逐一与裁切框求交；**不要用「块 x>310」这类单边条件**（实测会误报）。污染块数应为 0。
-     **注意区分「题注」与「正文」**：图题注本身就满足「≥3 行 + 行宽 >180pt」，会被一起判为污染块——
-     但题注是**刻意裁进来**的（便于核对图号），落在**图像块下方题注区**的命中应当忽略；
-     只有落在图像块**上方或邻栏**的正文块才是真污染（实测 Elsevier 单栏 p3/p5 报出的 2 处命中全部是题注本身）。
+     **注意区分「题注」与「正文」**：默认裁切不含题注；若用户明确要求 `--include-caption`，图题注会满足「≥3 行 + 行宽 >180pt」，
+     此时落在**图像块下方题注区**的命中应当忽略；只有落在图像块**上方或邻栏**的正文块才是真污染（实测 Elsevier 单栏 p3/p5 报出的 2 处命中全部是题注本身）。
    - **多块拼合图与碎块图：图像块法必失败**（Applied Energy 高发）。判据很简单——
      看该图区域 `type==1` 块的数量：**> 3 块就放弃自动法**，改按并集手工定框。
      实测两例：① Fig. 1 由 **2 个大光栅块 + 4 个细碎块**拼成，脚本按「最大单块」处理，

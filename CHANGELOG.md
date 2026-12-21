@@ -2,7 +2,7 @@
 
 本文件记录 Paper-Reader 的版本变更。版本号遵循 Semantic Versioning：patch 用于 references 更新、文档修正和小型修复；minor 用于向后兼容的新能力；major 用于需要迁移的工作流或接口变更。
 
-## 未发布
+## [6.0.0] - 2026-12-21
 
 ### Changed
 

@@ -1,2 +1,10 @@
+# Python
 __pycache__/
-*.pyc
+*.py[cod]
+
+# Paper-Reader 运行产物与任务日志
+.paper-reader/
+
+# 系统与编辑器
+.DS_Store
+Thumbs.db

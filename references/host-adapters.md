@@ -31,15 +31,26 @@
 
 预检输出的 `config` 包含生效值、来源及回退原因，`python_version` 是所选解释器的版本。`placeholders` 保持兼容。仅查看配置可省略 `--save-config`。自写临时脚本和安装依赖时直接用 `placeholders.PY`。
 
-在 PowerShell 中，`$check` 指 `scripts/check_env.py` 的实际路径，`$config` 位于任务临时目录。`$workspace` 为工作区根目录，`$taskTmp` 为任务临时目录。读取配置后按 `review.status` 提示用户。下面的 `--review use` 只在用户选定「使用当前配置」或确认本次修改后执行。若选择保存默认，改用 `--review save`；状态为 `summary` 时可跳过核对命令。首次用单次覆盖跳过的配置项，在首次取消覆盖时需要核对常规生效值。
+### 交互核对表单
+
+- 每个工作区首次调用和后续任何 `review.status=required` 均须打开交互表单。直接使用预检 JSON 中的 `config`、`python_version`、`status`、日志和 `mineru` 字段，逐项显示预计使用的配置、生效值、来源、就绪状态及回退说明。仅在对话中发送配置表格不算完成此步骤。
+- 提供「使用当前配置」「修改本次配置」「保存为工作区默认」及可编辑的覆盖字段。提交前允许重新预检，使用同一任务配置文件刷新表单。先显示新的生效值及来源，再接受最终提交。选项变化后重新预览，服务接口或 PDF 变化后重新取得相应确认。
+- 表单须在截止前收齐工作区选择、适用的 Python 路径确认，以及 MinerU 开关和启用时的接口与 PDF 确认。从首次展示表单起计时 30 分钟，在表单显示截止时间。各阶段和每次预览刷新共享同一个截止时间。宿主须在收到最终提交时校验截止时间与任务状态。原生表单无法支持 30 分钟时，首次展示时使用具有同样时限的本地浏览器表单。
+- 到期仍未收齐确认，或等待期间发生表单关闭、用户取消、宿主或表单服务中断／重启，须将本次任务标记为已终止，作废未完成的表单并拒绝迟到的提交。无法提供合适表单时也终止任务，禁止以聊天确认、空表单提交或默认选项跳过核对。告知用户终止原因。用户重新发起时以新任务重新预检、展示表单并计时。
+- 预检为 `summary` 时跳过工作区核对。若用户明确要求本次启用 MinerU，仍须打开单独的 MinerU 确认表单。显示候选接口及来源，允许用户确认或修改；刷新预检后，展示实际生效的接口、来源和要发送的 PDF，由用户明确确认接口与文件。表单沿用上述 30 分钟时限、等待门禁与终止规则。刷新后若改为 `required`，转入完整工作区核对，沿用原截止时间。
+
+### 命令入口
+
+在 PowerShell 中，`$check` 指 `scripts/check_env.py` 的实际路径，`$config` 位于任务临时目录。`$workspace` 为工作区根目录，`$taskTmp` 为任务临时目录。`--review use` 只在用户通过表单提交完整确认后执行。若选择保存默认，改用 `--review save`。状态为 `summary` 时展示摘要并跳过工作区核对命令；用户要求启用 MinerU 时按上文打开单独表单，确认后直接执行 `--approve-mineru`。首次用单次覆盖跳过的配置项，在首次取消覆盖时需要核对常规生效值。
 
 ```powershell
 python $check --json --workspace $workspace --save-config $config --temp-dir $taskTmp
-# 若 python_confirmation_required 为 true，先展示候选路径。
-# 用户确认该路径后才执行下一行，并重新运行上面的预检。
+# 若 python_confirmation_required 为 true，先在表单展示候选路径。
+# 用户在表单确认该路径后才执行下一行，并重新运行预检刷新表单。
 # python $check --use-config $config --approve-python
 $preview = Get-Content -LiteralPath $config -Raw -Encoding UTF8 | ConvertFrom-Json
 $taskPython = $preview.placeholders.PY
+# 等用户提交针对最新预览的全部确认后再执行。
 & $taskPython $check --use-config $config --review use --json
 & $taskPython $check --use-config $config --run extract_pdf_text_fitz.py $pdf $paperText
 ```
@@ -83,8 +94,8 @@ python -m playwright install chromium
 
 ## 可选增强（MinerU）
 
-- 核对时询问本次是否使用 MinerU，默认关闭。用户选择启用时索要服务接口；有候选地址时问是否使用它，或请用户提供新地址。预检传 `--mineru --mineru-url <接口>`，该地址不带凭据、查询参数或片段。保存工作区默认可保留地址，后续启用仍需单次确认。
-- 展示服务地址与将发送的 PDF 后，等待用户确认，再执行 `--use-config <配置文件> --approve-mineru <PDF>`。然后才通过任务入口执行 `--run mineru_parse.py --probe --json`。探活失败便使用本地链路。上传前复核 PDF 的实际路径和内容；地址、路径或内容变化时重新取得确认。
+- 核对表单须询问本次是否使用 MinerU，默认关闭。用户选择启用时，在表单索要服务接口，或请用户确认已有候选地址。预检传 `--mineru --mineru-url <接口>` 并刷新表单，该地址不带凭据、查询参数或片段。保存工作区默认可保留地址，后续启用仍需单次确认。
+- 在适用的确认表单中展示服务接口、来源与将发送的 PDF，等待用户在截止时间前确认，再执行 `--use-config <配置文件> --approve-mineru <PDF>`。`required` 时先完成工作区核对，`summary` 时可在单独的 MinerU 表单确认后直接执行。然后才通过任务入口执行 `--run mineru_parse.py --probe --json`。探活失败便使用本地链路。上传前复核 PDF 的实际路径和内容；地址、路径或内容变化时重新取得确认。
 - 探活通过后执行 `--run mineru_parse.py <PDF> --out <临时目录>`。任务入口仅向与已确认服务同源的上传地址发送 PDF。用 `--use-config <配置文件> --json` 查看实际状态。`probe` 区分未执行、通过与失败。`upload` 区分未尝试、待确认、已获服务确认及服务端复用。
 - 裁图像素仍由本地 PyMuPDF 渲染；MinerU 仅提供文本/表格/图组建议。
 - 服务地址不写进页面文案。直接调用 `check_env.py --parser` 或 `mineru_parse.py --probe` 仍可显式探活。调试时直接调用 `mineru_parse.py <PDF>` 表示调用方明确请求上传。

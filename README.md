@@ -53,7 +53,7 @@ python -m playwright install chromium
    python scripts/check_env.py --json
    ```
 
-2. 在 Agent 对话中调用技能。每个工作区首次调用时，核对配置来源与生效值，选择使用当前配置、修改本次配置或保存为工作区默认。MinerU 初始关闭，本次启用前会单独确认服务接口和 PDF。例如：
+2. 在 Agent 对话中调用技能。首次调用时用技能自带的本地浏览器表单核对生效值和来源。MinerU 初始关闭，启用时确认服务接口及适用的工作区或会话范围。后续论文沿用已确认设置，上传无需逐篇确认。接口不可用时会打开表单供你选择如何继续。例如：
 
    > 用 paper-reader 技能把这篇论文 PDF 提炼成可视摘要：`path/to/paper.pdf`
 

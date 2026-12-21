@@ -219,6 +219,10 @@ def read_pdf(pdf_path):
     return blob, hashlib.sha256(blob).hexdigest()
 
 
+class MinerUUnavailable(RuntimeError):
+    """The confirmed interface stopped responding during task creation or upload."""
+
+
 def parse_task(pdf_path, tier=DEFAULT_TIER, url=None, timeout=600, poll=1.0, *,
                upload_status=None, pinned_origin=None, pdf_content=None):
     """新版 MinerU API：/v1/tasks 创建 → 上传链接 → 轮询 → 下载 ZIP。
@@ -241,6 +245,8 @@ def parse_task(pdf_path, tier=DEFAULT_TIER, url=None, timeout=600, poll=1.0, *,
     t0 = time.time()
     st, body = http("POST", "/v1/tasks", json.dumps(payload).encode(),
                     "application/json", 60, url)
+    if st in (0, 404, 405, 502, 503, 504):
+        raise MinerUUnavailable("MinerU 任务接口不可用（HTTP %s）" % (st or "无响应"))
     d = _json(body)
     if st not in (200, 202) or not isinstance(d, dict):
         raise RuntimeError("create_task 失败 (%s): %s" % (st, body[:300]))
@@ -262,6 +268,8 @@ def parse_task(pdf_path, tier=DEFAULT_TIER, url=None, timeout=600, poll=1.0, *,
         if upload_status:
             upload_status("pending_confirmation")
         st, body = http("PUT", link, blob, None, 300, url, headers=hdrs)
+        if st in (0, 502, 503, 504):
+            raise MinerUUnavailable("上传接口不可用，服务未确认接收（HTTP %s）" % (st or "无响应"))
         if not 200 <= st < 300:
             raise RuntimeError("PDF 上传未获服务确认（HTTP %s）" % (st or "无响应"))
         if upload_status:
@@ -725,12 +733,14 @@ def main():
     status_file = os.environ.get("PAPER_READER_MINERU_STATUS_FILE")
     state = None
     approval = None
+    scoped_approval = False
     pdf_content = None
     if status_file:
         url = service_url(_resolve_url(a.url))
         approval = json.loads(os.environ.get("PAPER_READER_MINERU_APPROVAL", "{}"))
+        scoped_approval = approval.get("scope") in ("session", "workspace")
         if approval.get("url") != url or not approval.get("pdf") or not approval.get("sha256"):
-            print("[MinerU] 未确认本次服务地址和 PDF。", file=sys.stderr)
+            print("[MinerU] 缺少有效的接口确认或任务 PDF 绑定。", file=sys.stderr)
             return 4
         state = mineru_status(url, enabled=True, source=os.environ.get("PAPER_READER_MINERU_URL_SOURCE"))
         state_path = Path(status_file)
@@ -780,7 +790,7 @@ def main():
     if state is not None:
         try:
             if Path(pdf).resolve() != Path(approval["pdf"]):
-                print("[MinerU] 实际 PDF 与本次确认不符，请重新核对。", file=sys.stderr)
+                print("[MinerU] 实际 PDF 与本次任务绑定的文件不符。", file=sys.stderr)
                 return 4
             pdf_content = read_pdf(pdf)
         except OSError as exc:
@@ -788,7 +798,7 @@ def main():
             return 4
         digest = pdf_content[1]
         if digest != approval["sha256"]:
-            print("[MinerU] PDF 在确认后发生变化，请重新核对。", file=sys.stderr)
+            print("[MinerU] PDF 自任务绑定后发生变化，请重新预检。", file=sys.stderr)
             return 4
         state.update(pdf=os.path.abspath(pdf), pdf_sha256=digest,
                      uploaded=has_upload_receipt(state_path, digest))
@@ -803,7 +813,8 @@ def main():
             print("[MinerU] %s" % info["error"], file=sys.stderr)
             print("        MinerU 增强分支已禁用；请改走 pdfplumber/fitz 常规链路。", file=sys.stderr)
         else:
-            print("[MinerU] 不可达（%s）—— 请回退 pdfplumber/fitz 链路" % info["error"], file=sys.stderr)
+            recovery = "请重新核对接口或选择本地解析" if scoped_approval else "请回退 pdfplumber/fitz 链路"
+            print("[MinerU] 不可用（%s）—— %s" % (info["error"], recovery), file=sys.stderr)
         return 2
 
     try:
@@ -812,6 +823,12 @@ def main():
                                    pdf_content=pdf_content)
         fid = meta.get("file_id")
         print("[1/3] MinerU task 完成 %.1fs  file_id=%s" % (dt, fid))
+    except MinerUUnavailable as e:
+        if state is not None:
+            state.update(probe="failed", error=str(e))
+            write_json(status_file, state)
+        print("[MinerU] %s" % e, file=sys.stderr)
+        return 2 if scoped_approval else 3
     except Exception as e:
         print("[错误] %s" % e, file=sys.stderr)
         return 3

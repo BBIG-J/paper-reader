@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Paper-Reader 配置核对</title>
+<style>
+  body { max-width: 950px; margin: 2rem auto; padding: 0 1rem; font: 16px/1.5 system-ui,sans-serif; color: #192a39; }
+  table { border-collapse: collapse; width: 100%; }
+  td, th { border-bottom: 1px solid #ccd9e2; padding: .45rem .6rem; text-align: left; overflow-wrap: anywhere; }
+  th:first-child { min-width: 6rem; }
+  fieldset { margin: 1rem 0; border: 1px solid #b9cbd7; }
+  label { display: block; margin: .4rem 0; }
+  input[type=text], input[type=url] { box-sizing: border-box; width: 100%; padding: .35rem; }
+  button, select { font: inherit; margin: .3rem .4rem .3rem 0; }
+  output { display: block; font-weight: 600; margin-top: .6rem; }
+</style>
+<main>
+  <h1>Paper-Reader 配置核对</h1>
+  <p id="deadline"></p>
+  <p id="paper"></p>
+  <table>
+    <thead><tr><th>配置</th><th>预计生效值</th><th>来源与状态</th></tr></thead>
+    <tbody id="config"></tbody>
+  </table>
+  <p id="python-pending" hidden>
+    <button id="approve-python" type="button">同意启动上方候选 Python，并重新预检</button>
+  </p>
+  <form id="options" hidden>
+    <label id="state-dir-field" hidden>工作区外的宿主状态目录（留空沿用） <input name="state_dir" type="text"></label>
+    <fieldset id="workspace-fields">
+      <legend>工作区配置</legend>
+      <label>处理方式 <select name="workspace"><option value="">请选择</option><option value="use">使用当前配置</option><option value="modify">修改本次配置</option><option value="save">保存为工作区默认</option></select></label>
+      <div id="overrides" hidden>
+        <label>Python 路径 <input name="python" type="text"></label>
+        <label>渲染 <select name="render"><option value="">保持当前</option><option value="auto">自动选择</option><option value="off">关闭</option><option value="custom">指定浏览器路径</option></select></label>
+        <label id="chrome-field" hidden>浏览器路径 <input name="chrome" type="text"></label>
+        <label>交付根目录 <input name="output_dir" type="text"></label>
+        <label>临时目录 <input name="temp_dir" type="text"></label>
+        <label>日志 <select name="log"><option value="">保持当前</option><option value="on">启用</option><option value="off">关闭</option></select></label>
+        <label>日志目录 <input name="memory_dir" type="text"></label>
+      </div>
+    </fieldset>
+    <fieldset id="mineru-fields">
+      <legend>MinerU</legend>
+      <p>启用后，交给 Paper-Reader 解析的论文会在所选范围内发往确认的接口。</p>
+      <label>处理方式 <select name="mineru">
+        <option value="">请选择</option>
+        <option value="on">启用并确认接口</option>
+        <option value="off">关闭</option>
+        <option value="reuse">沿用所选目录中的确认</option>
+        <option value="retry">重试已确认接口</option>
+        <option value="local">本次仅本地解析</option>
+      </select></label>
+      <label id="endpoint-field" hidden>接口基础地址 <input name="endpoint" type="url"></label>
+      <label id="scope-field" hidden>适用范围 <select name="scope"><option value="">请选择</option><option value="session">当前会话</option><option value="workspace">当前工作区</option></select></label>
+    </fieldset>
+    <button id="preview" type="submit">刷新预览</button>
+  </form>
+  <button id="confirm" type="button" disabled>确认最新配置并继续</button>
+  <button id="cancel" type="button">取消本次任务</button>
+  <output id="status" aria-live="polite"></output>
+</main>
+<script>
+"use strict";
+const select = (query) => document.querySelector(query);
+const form = select("#options");
+const status = select("#status");
+const confirm = select("#confirm");
+let model;
+let workspaceNeeded = false;
+let mineruNeeded = false;
+let recovery = false;
+let pending = true;
+let busy = false;
+
+async function request(action, fields) {
+  const options = fields === undefined ? {} : {method: "POST", body: JSON.stringify(fields)};
+  const response = await fetch(action, options);
+  const body = await response.json();
+  if (!response.ok) throw new Error(body.error);
+  return body;
+}
+
+function syncOptions() {
+  const fields = form.elements;
+  select("#workspace-fields").hidden = !workspaceNeeded;
+  select("#overrides").hidden = !["modify", "save"].includes(fields.workspace.value);
+  select("#chrome-field").hidden = fields.render.value !== "custom";
+  select("#mineru-fields").hidden = !mineruNeeded;
+  select("#state-dir-field").hidden = !mineruNeeded && !model.plan.python_confirmation_required;
+  select("#endpoint-field").hidden = fields.mineru.value !== "on";
+  select("#scope-field").hidden = !["on", "off"].includes(fields.mineru.value);
+}
+
+function display(next) {
+  model = next;
+  const plan = next.plan;
+  const mineru = plan.mineru;
+  const table = select("#config");
+  table.replaceChildren();
+  for (const [heading, value, source] of next.summary) {
+    const row = table.insertRow();
+    for (const cell of [heading, value, source]) row.insertCell().textContent = cell || "—";
+  }
+  select("#paper").textContent = "任务 PDF：" + plan.pdf_input.pdf;
+  select("#python-pending").hidden = !plan.python_confirmation_required;
+  select("#deadline").textContent = "截止时间 " + new Date(next.deadline * 1000).toLocaleString()
+    + "。刷新预览沿用同一时限。";
+  workspaceNeeded ||= plan.review.status === "required";
+  mineruNeeded ||= mineru.review_required || mineru.reconfigure_required;
+  confirm.disabled = !next.preview;
+  syncOptions();
+}
+
+function end(message) {
+  pending = false;
+  form.hidden = true;
+  confirm.disabled = true;
+  select("#cancel").disabled = true;
+  select("#python-pending").hidden = true;
+  status.textContent = message;
+}
+
+async function perform(action, fields, message) {
+  if (busy || !pending) return;
+  busy = true;
+  form.inert = true;
+  confirm.disabled = true;
+  try {
+    const response = await request(action, fields);
+    if (response.status === "confirmed") end("已完整确认，Paper-Reader 可以继续。");
+    else if (response.status === "terminated") end("本次核对已取消。");
+    else {
+      display(response);
+      status.textContent = message;
+    }
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    form.inert = false;
+    busy = false;
+  }
+}
+
+form.addEventListener("input", () => {
+  confirm.disabled = true;
+  syncOptions();
+});
+form.addEventListener("submit", (event) => {
+  event.preventDefault();
+  perform("preview", Object.fromEntries(new FormData(form)), "请核对上方最新预览。");
+});
+confirm.addEventListener("click", () => perform("confirm", {preview: model.preview}));
+select("#approve-python").addEventListener("click", () =>
+  perform("python", {path: model.plan.config.PY.requested}, "已重新预检 Python，请继续核对。"));
+select("#cancel").addEventListener("click", () => perform("cancel", {}));
+addEventListener("pagehide", () => { if (pending) navigator.sendBeacon("cancel", "{}"); });
+setInterval(() => {
+  if (pending && model) request("heartbeat", {}).catch(() => end("表单已超时或服务已中断，本次任务结束。"));
+}, 15000);
+
+request("state").then((first) => {
+  const state = first.plan.mineru;
+  recovery = state.reconfigure_required;
+  mineruNeeded = recovery || state.review_required;
+  form.elements.endpoint.value = state.url || "";
+  form.elements.scope.querySelector('[value="session"]').disabled = !first.plan.session_id;
+  form.elements.mineru.querySelector('[value="retry"]').disabled = !recovery;
+  display(first);
+  form.hidden = false;
+}).catch((error) => end(error.message));
+</script>

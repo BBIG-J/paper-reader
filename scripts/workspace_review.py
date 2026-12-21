@@ -1,11 +1,15 @@
 """Per-workspace configuration choices and review state."""
 
+from contextlib import contextmanager, closing
 import hashlib
 import json
 import os
+import stat
+import uuid
 from pathlib import Path
+import sqlite3
 
-from task_config import write_json
+from task_config import StaleReviewError, service_url, write_json
 
 
 def workspace_file(workspace):
@@ -39,37 +43,129 @@ def python_identity(value):
             "target": os.path.normcase(str(target)), "sha256": digest.hexdigest()}
 
 
-def python_approval_file(workspace):
-    root = Path(os.environ.get("PAPER_READER_STATE_DIR") or Path.home() / ".paper-reader").expanduser()
+def configured_state_directory(override=None):
+    if override:
+        return override, "本次指定"
+    if value := os.environ.get("PAPER_READER_STATE_DIR"):
+        return value, "PAPER_READER_STATE_DIR"
+    return str(Path.home() / ".paper-reader"), "用户主目录默认"
+
+
+def host_state_root(workspace, directory=None):
+    value, _ = configured_state_directory(directory)
+    root = Path(value).expanduser()
     if not root.is_absolute():
         raise ValueError("宿主状态目录须使用绝对路径")
     root = root.resolve()
+    if root.is_relative_to(Path(workspace).resolve()):
+        raise ValueError("确认记录须保存在工作区之外的宿主目录")
+    for parent in (root, *root.parents):
+        try:
+            mode = parent.stat().st_mode
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISDIR(mode):
+            raise ValueError(f"宿主状态目录路径不是目录：{parent}")
+        break
+    return root
+
+
+def host_workspace_record(workspace, category, session_id=None, extension=".json", *, directory=None):
+    root = host_state_root(workspace, directory)
     workspace = Path(workspace).resolve()
     key = hashlib.sha256(os.fsencode(os.path.normcase(str(workspace)))).hexdigest()
-    path = root / "python-approvals" / f"{key}.json"
+    if session_id is not None:
+        session_key = hashlib.sha256(session_id.encode("utf-8")).hexdigest()
+        path = root / category / key / f"{session_key}{extension}"
+    else:
+        path = root / category / f"{key}{extension}"
     resolved = path.resolve()
     if root.is_relative_to(workspace) or resolved.is_relative_to(workspace):
-        raise ValueError("Python 确认记录须保存在工作区之外的宿主目录")
+        raise ValueError("确认记录须保存在工作区之外的宿主目录")
     if not resolved.is_relative_to(root) or path.is_symlink():
-        raise ValueError("Python 确认记录须位于宿主状态目录")
+        raise ValueError("确认记录须位于宿主状态目录")
     return path
 
 
-def is_python_approved(workspace, identity):
+def is_python_approved(workspace, identity, *, directory=None):
     if not identity:
         return False
     try:
-        return json.loads(python_approval_file(workspace).read_text(encoding="utf-8")) == identity
-    except (OSError, ValueError):
+        path = host_workspace_record(workspace, "python-approvals", directory=directory)
+        return json.loads(path.read_text(encoding="utf-8")) == identity
+    except (OSError, ValueError, RuntimeError):
         return False
 
 
-def approve_python(workspace, identity, launcher):
+def approve_python(workspace, identity, launcher, *, directory=None):
     if not identity or python_identity(launcher) != identity:
         raise ValueError("解释器自预检后已变化或无法核验，请重新预检并确认")
-    path = python_approval_file(workspace)
+    path = host_workspace_record(workspace, "python-approvals", directory=directory)
     path.parent.mkdir(mode=0o777 if os.name == "nt" else 0o700, parents=True, exist_ok=True)
     write_json(path, identity)
+
+
+def read_mineru_policy(workspace, session_id=None, *, directory=None):
+    path = host_workspace_record(workspace, "mineru-policies", session_id, directory=directory)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if (not isinstance(data, dict) or not isinstance(data.get("revision"), str)
+                or type(data.get("enabled")) is not bool
+                or data.get("scope") != ("session" if session_id else "workspace")):
+            raise ValueError("确认记录结构无效")
+        url = data["url"]
+        if (data["enabled"] and isinstance(url, str) and url and service_url(url) == url
+                or not data["enabled"] and url is None):
+            return data
+        raise ValueError("确认记录的接口无效")
+    except FileNotFoundError:
+        return None
+    except (ValueError, KeyError) as exc:
+        raise ValueError(f"无法读取 MinerU 确认记录：{path}（{exc}）") from exc
+
+
+def mineru_context(workspace, session_id, *, directory=None):
+    default = read_mineru_policy(workspace, directory=directory)
+    session = read_mineru_policy(workspace, session_id, directory=directory) if session_id else None
+    revisions = ((default or {}).get("revision"), (session or {}).get("revision"))
+    active = session if session and session.get("workspace_revision") == revisions[0] else default
+    return active, revisions
+
+
+def effective_mineru_policy(workspace, session_id, *, directory=None):
+    return mineru_context(workspace, session_id, directory=directory)[0]
+
+
+@contextmanager
+def lock_mineru_settings(workspace, session_id, expected, *, directory=None):
+    database = host_workspace_record(workspace, "mineru-policy-locks", extension=".sqlite3", directory=directory)
+    database.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        connection = sqlite3.connect(database, timeout=2)
+    except sqlite3.OperationalError as exc:
+        raise ValueError(f"无法写入宿主状态目录：{database.parent}") from exc
+    with closing(connection):
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+        except sqlite3.OperationalError as exc:
+            raise ValueError("MinerU 设置正在更新，请重新预检") from exc
+        if mineru_context(workspace, session_id, directory=directory)[1] != expected:
+            raise StaleReviewError("MinerU 设置在表单打开后已更新，请重新发起任务")
+        yield
+
+
+def confirm_mineru_policy(workspace, session_id, scope, enabled, url, *, directory=None):
+    if scope == "session" and not session_id:
+        raise ValueError("保存会话 MinerU 配置需要预检提供 --session-id")
+    session_key = session_id if scope == "session" else None
+    path = host_workspace_record(workspace, "mineru-policies", session_key, directory=directory)
+    record = {"scope": scope, "enabled": enabled, "url": url if enabled else None,
+              "revision": uuid.uuid4().hex}
+    if session_key:
+        record["workspace_revision"] = (read_mineru_policy(workspace, directory=directory) or {}).get("revision")
+    path.parent.mkdir(mode=0o777 if os.name == "nt" else 0o700, parents=True, exist_ok=True)
+    write_json(path, record)
+    return record
 
 
 def critical_values(payload):

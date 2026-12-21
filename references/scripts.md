@@ -5,7 +5,7 @@
 ## Resources
 
 - `scripts/mineru_parse.py`: **可选增强分支**（2026-10-31 引入）。把「正文抽取 / 表格读数 / 一图多子图归组」交给自托管 MinerU 服务，
-  产出 7 个规整中间件（见 Step 1 · 可选增强）。任务入口默认关闭 MinerU，地址由 `--mineru-url` 或 `PAPER_READER_MINERU_URL` 提供。启用需明确的用户指示，探活失败时走本地链路。
+  产出 7 个规整中间件（见 Step 1 · 可选增强）。首次确认前默认关闭，任务入口沿用本地浏览器表单确认的工作区或会话设置。接口不可用时通过本地浏览器表单选择重试、更换接口或本次仅本地解析。
   - 档位默认 `standard`——`flash` 无表格无公式，`advanced` 会把表降级成管道表（实测）。
   - 仅支持 MinerU `/v1/tasks` 协议（创建任务 → 上传链接 → 轮询 → 下载 ZIP，取 `markdown.md` 与 `middle_json.json`）。
   - 内部先试 urllib（自定义 UA），被 403 时自动回退 `curl`。

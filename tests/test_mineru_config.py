@@ -24,6 +24,7 @@ ENV_KEY = "PAPER_READER_MINERU_URL"
 with mock.patch.object(sys, "path", [str(ROOT / "scripts"), *sys.path]):
     import check_env
     import mineru_parse as mineru
+    from review_form import ReviewSession, review_marker
     from task_config import mineru_state_path, upload_receipt_path
 
 
@@ -87,7 +88,7 @@ class MinerUConfigTests(unittest.TestCase):
         os.environ[ENV_KEY] = "http://env.example:8000"
         args = mock.Mock(workspace=None, python=None, chrome=None, no_render=True, render=False,
                          temp_dir=None, output_dir=None, memory_dir=None, write_log=None,
-                         mineru=False, mineru_url=None, parser=False)
+                         mineru=False, no_mineru=False, mineru_url=None, parser=False, session_id=None, state_dir=None)
         with (mock.patch.object(check_env, "probe_mineru") as probe,
               mock.patch.object(check_env, "read_workspace", return_value={"defaults": {}, "accepted": None}),
               mock.patch.object(check_env, "probe_runtime", return_value=("3.13", {"fitz": "1", "pdfplumber": None,
@@ -170,17 +171,30 @@ class MineruReceiptTests(unittest.TestCase):
             exit_code = mineru.main()
         return exit_code, http.call_args_list, json.loads(status_path.read_text(encoding="utf-8"))
 
-    def check_config(self, *args, code=0):
+    def check_config(self, *args, code=0, text=False):
         packages = {name: "test" for name in check_env.PACKAGE_NAMES}
         workspace = [] if "--use-config" in args else ["--workspace", str(self.root)]
         with (mock.patch.object(check_env, "probe_runtime",
                                 side_effect=lambda py: ("3.13", packages) if py else (None, packages)) as probe,
               contextlib.redirect_stdout(io.StringIO()) as output,
               contextlib.redirect_stderr(io.StringIO()) as error):
-            actual_code = check_env.main(["--json", *workspace, *map(str, args)])
+            actual_code = check_env.main([*([] if text else ["--json"]), *workspace, *map(str, args)])
             self.assertEqual(actual_code, code, error.getvalue())
         self.runtime_probe = probe
-        return json.loads(output.getvalue()) if output.getvalue() else error.getvalue()
+        return (output.getvalue() if text else json.loads(output.getvalue())) if output.getvalue() else error.getvalue()
+
+    def form_config(self, config, *, mineru_choice="on", scope="workspace", action="use", endpoint=None,
+                    state_dir=None):
+        def submit(session, marker, **_):
+            session.opened()
+            proposal = session.submit("preview", {"workspace": action, "mineru": mineru_choice,
+                                                    "scope": scope, "endpoint": endpoint or self.url,
+                                                    "state_dir": str(state_dir or "")})
+            self.assertTrue(proposal["preview"])
+            session.submit("confirm", {"preview": proposal["preview"]})
+
+        with mock.patch.object(check_env, "serve_review", side_effect=submit):
+            return self.check_config("--use-config", config, "--review-form")
 
     def test_upload_receipt_follows_pdf_content_not_path(self):
         pdf = self.root / "source.pdf"
@@ -374,32 +388,301 @@ class MineruReceiptTests(unittest.TestCase):
             drift = self.check_config("--save-config", config)
             self.assertEqual(drift["review"]["reasons"], ["chrome_changed"])
 
-    def test_mineru_requires_separate_authorization_and_checks_pdf_before_network(self):
+    def test_mineru_confirmation_cannot_bypass_browser_form(self):
         config = self.root / "task.json"
         pdf = self.root / "source.pdf"
         pdf.write_bytes(b"synthetic PDF revision A")
-        save = ("--save-config", config, "--python", sys.executable, "--mineru", "--mineru-url", self.url)
+        save = ("--save-config", config, "--pdf", pdf, "--mineru", "--mineru-url", self.url)
         self.assertFalse(self.check_config(*save)["mineru"]["enabled"])
-        denied = self.check_config("--use-config", config, "--approve-mineru", pdf, code=2)
-        self.assertIn("待用户核对", denied)
-        self.check_config("--use-config", config, "--review", "use")
+        for flags in (("--approve-mineru", pdf), ("--confirm-mineru", "workspace"), ("--review", "use")):
+            denied = self.check_config("--use-config", config, *flags, code=2)
+            self.assertIn("--review-form", denied)
         with mock.patch.object(check_env.subprocess, "run") as launch:
             self.check_config("--use-config", config, "--run", "mineru_parse.py", "--probe", code=2)
         launch.assert_not_called()
+        marker = review_marker(config, json.loads(config.read_text(encoding="utf-8"))["task_id"])
+        marker.write_text('{"status":"pending"}', encoding="utf-8")
+        blocked = self.check_config("--use-config", config, "--review-form", code=2)
+        self.assertIn("新的任务配置文件", blocked)
+        self.check_config(*save, code=2)
 
-        approved = self.check_config("--use-config", config, "--approve-mineru", pdf)
-        self.assertTrue(approved["mineru"]["enabled"])
-        pdf.write_bytes(b"synthetic PDF revision B")
-        env = {ENV_KEY: self.url, "PAPER_READER_MINERU_STATUS_FILE": str(self.root / "status.json"),
-               "PAPER_READER_MINERU_APPROVAL": json.dumps(approved["mineru"]["approval"])}
-        with (mock.patch.dict(os.environ, env), mock.patch.object(mineru, "probe") as probe,
-              mock.patch.object(sys, "argv", ["mineru_parse.py", str(pdf)]),
-              contextlib.redirect_stderr(io.StringIO())):
-            self.assertEqual(mineru.main(), 4)
-        probe.assert_not_called()
+    def test_form_rejects_partial_stale_and_late_submissions(self):
+        clock = mock.Mock(return_value=0)
+        plan = {"python_confirmation_required": False, "status": {"required_ok": True}}
+        finish = mock.Mock()
+        form = ReviewSession(plan, lambda fields: (plan, fields), mock.Mock(), finish, clock=clock)
+        with self.assertRaisesRegex(ValueError, "尚未打开"):
+            form.submit("preview", {})
+        form.opened()
+        with self.assertRaisesRegex(ValueError, "最新预览"):
+            form.submit("confirm", {})
+        first = form.submit("preview", {"choice": "on"})
+        latest = form.submit("preview", {"choice": "off"})
+        self.assertEqual(first["deadline"], latest["deadline"])
+        with self.assertRaisesRegex(ValueError, "最新预览"):
+            form.submit("confirm", {"preview": first["preview"]})
+        # Browser remains active up to the absolute deadline.
+        for seconds in range(60, 1800, 60):
+            clock.return_value = seconds
+            form.submit("heartbeat", {})
+        clock.return_value = 1800
+        with self.assertRaisesRegex(ValueError, "超时"):
+            form.submit("confirm", {"preview": latest["preview"]})
+        self.assertEqual(form.status, "terminated")
+        finish.assert_not_called()
 
-        changed = self.check_config(*save, "--mineru-url", "http://other.example:8000")
+    def test_session_choice_applies_to_new_pdfs_without_separate_confirmation(self):
+        first = self.root / "first.json"
+        second = self.root / "second.json"
+        papers = [self.root / f"paper-{index}.pdf" for index in range(2)]
+        for index, pdf in enumerate(papers):
+            pdf.write_bytes(f"%PDF-1.7\nSynthetic source {index}\n".encode())
+        session = ("--session-id", "chat-one")
+        preview = self.check_config("--save-config", first, "--pdf", papers[0], *session, "--mineru",
+                                    "--mineru-url", self.url)
+        self.assertFalse(preview["mineru"]["enabled"])
+        self.check_config("--use-config", first, "--confirm-mineru", "session", code=2)
+        confirmed = self.form_config(first, scope="session")
+        self.assertTrue(confirmed["mineru"]["enabled"])
+        self.assertNotIn("approval", confirmed["mineru"])
+
+        followup = self.check_config("--save-config", second, "--pdf", papers[1], *session)
+        self.assertEqual(followup["review"]["status"], "summary")
+        self.assertFalse(followup["mineru"]["review_required"])
+        self.assertEqual(followup["mineru"]["source"], "会话已确认")
+        self.assertFalse(followup["mineru"]["uploaded"])
+        separate = self.check_config("--save-config", self.root / "other.json", "--session-id", "chat-two")
+        self.assertFalse(separate["mineru"]["enabled"])
+        self.assertTrue(separate["mineru"]["review_required"])
+
+        for index, config in enumerate((first, second)):
+            pdf = papers[index]
+            content = pdf.read_bytes()
+            ready = {"ok": True, "configured": True, "attempted": True, "reachable": True}
+            created = b'{"task_id":"task","files":[{"file_id":"file","upload":{"url":"/upload"}}]}'
+            with mock.patch.object(check_env.subprocess, "run", return_value=mock.Mock(returncode=0)) as run:
+                self.check_config("--use-config", config, "--run", "mineru_parse.py", pdf)
+            self.assertEqual(json.loads(run.call_args.kwargs["env"]["PAPER_READER_MINERU_APPROVAL"]),
+                             {"url": self.url, "scope": "session", "pdf": str(pdf),
+                              "sha256": hashlib.sha256(content).hexdigest()})
+            with (mock.patch.dict(os.environ, run.call_args.kwargs["env"]),
+                  mock.patch.object(sys, "argv", ["mineru_parse.py", str(pdf), "--out", str(self.root)]),
+                  mock.patch.object(mineru, "probe", return_value=ready),
+                  mock.patch.object(mineru, "http", side_effect=[(202, created), (204, b""), (500, b"")]) as http,
+                  contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO())):
+                self.assertEqual(mineru.main(), 3)
+            self.assertEqual(http.call_args_list[1].args[2], content)
+            observed = self.check_config("--use-config", config)["mineru"]
+            self.assertTrue(observed["uploaded"])
+            self.assertEqual(observed["pdf_sha256"], hashlib.sha256(content).hexdigest())
+
+    def test_workspace_choice_pins_address_and_changed_choice_invalidates_old_tasks(self):
+        first = self.root / "first.json"
+        later = self.root / "later.json"
+        pdf = self.root / "paper.pdf"
+        pdf.write_bytes(b"%PDF-synthetic")
+        self.check_config("--save-config", first, "--pdf", pdf, "--mineru", "--mineru-url", self.url)
+        self.form_config(first)
+
+        other_url = "http://other.example:8000"
+        with mock.patch.dict(os.environ, {ENV_KEY: other_url}):
+            inherited = self.check_config("--save-config", later, "--session-id", "another-chat", "--pdf", pdf)
+        self.assertTrue(inherited["mineru"]["enabled"])
+        self.assertEqual(inherited["mineru"]["url"], self.url)
+        self.assertEqual(inherited["mineru"]["source"], "工作区已确认")
+
+        changed = self.check_config("--save-config", later, "--session-id", "another-chat",
+                                    "--mineru", "--mineru-url", other_url)
+        self.assertTrue(changed["mineru"]["review_required"])
         self.assertFalse(changed["mineru"]["enabled"])
+        with mock.patch.object(check_env.subprocess, "run") as launch:
+            self.check_config("--use-config", later, "--run", "mineru_parse.py", "--probe", code=2)
+        launch.assert_not_called()
+        self.form_config(later, action="", endpoint=other_url)
+        with mock.patch.object(check_env.subprocess, "run") as launch:
+            stale = self.check_config("--use-config", first, "--run", "mineru_parse.py", "--probe", code=2)
+        launch.assert_not_called()
+        self.assertIn("确认已变化", stale)
+
+        self.check_config("--save-config", later, "--session-id", "another-chat", "--no-mineru")
+        self.form_config(later, action="", mineru_choice="off")
+        with mock.patch.dict(os.environ, {ENV_KEY: self.url}):
+            disabled = self.check_config("--save-config", self.root / "disabled.json")
+        self.assertFalse(disabled["mineru"]["enabled"])
+        self.assertFalse(disabled["mineru"]["review_required"])
+
+    def test_stale_form_cannot_replace_newer_scope_decision(self):
+        first, second = (self.root / name for name in ("old.json", "new.json"))
+        pdf = self.root / "paper.pdf"
+        pdf.write_bytes(b"%PDF-synthetic")
+        self.check_config("--save-config", first, "--pdf", pdf)
+        stale = first.read_bytes()
+
+        def overlap(session, marker, **_):
+            session.opened()
+            proposal = session.submit("preview", {"workspace": "use", "mineru": "on",
+                                                   "endpoint": self.url, "scope": "workspace"})
+            self.check_config("--save-config", second, "--pdf", pdf)
+            self.form_config(second, mineru_choice="off")
+            with self.assertRaisesRegex(ValueError, "设置在表单打开后已更新"):
+                session.submit("confirm", {"preview": proposal["preview"]})
+            self.assertEqual(session.status, "terminated")
+            raise ValueError("stale preview rejected")
+
+        with mock.patch.object(check_env, "serve_review", side_effect=overlap):
+            self.check_config("--use-config", first, "--review-form", code=2)
+        self.assertEqual(first.read_bytes(), stale)
+        after = self.check_config("--save-config", self.root / "after.json", "--pdf", pdf)
+        self.assertFalse(after["mineru"]["enabled"])
+        self.assertFalse(after["mineru"]["review_required"])
+
+    def test_scope_does_not_upload_a_different_or_changed_task_pdf(self):
+        config = self.root / "task.json"
+        pdf = self.root / "paper.pdf"
+        other = self.root / "other.pdf"
+        pdf.write_bytes(b"%PDF-original")
+        other.write_bytes(pdf.read_bytes())
+        self.check_config("--save-config", config, "--pdf", pdf)
+        self.form_config(config)
+        with mock.patch.object(check_env.subprocess, "run", return_value=mock.Mock(returncode=0)) as run:
+            self.check_config("--use-config", config, "--run", "mineru_parse.py", pdf)
+        self.check_config("--save-config", config, "--pdf", other, code=2)
+        pdf.write_bytes(b"%PDF-changed")
+        self.check_config("--save-config", config, "--pdf", pdf, code=2)
+        env = run.call_args.kwargs["env"]
+        for candidate in (other, pdf):
+            with (self.subTest(candidate=candidate), mock.patch.dict(os.environ, env),
+                  mock.patch.object(sys, "argv", ["mineru_parse.py", str(candidate)]),
+                  mock.patch.object(mineru, "probe") as probe,
+                  contextlib.redirect_stderr(io.StringIO())):
+                self.assertEqual(mineru.main(), 4)
+            probe.assert_not_called()
+
+    def test_interface_unavailable_requests_reconfiguration_with_no_pdf_upload(self):
+        config = self.root / "task.json"
+        pdf = self.root / "paper.pdf"
+        pdf.write_bytes(b"%PDF-synthetic")
+        self.check_config("--save-config", config, "--pdf", pdf, "--mineru", "--mineru-url", self.url)
+        self.form_config(config)
+        with mock.patch.object(check_env.subprocess, "run", return_value=mock.Mock(returncode=0)) as run:
+            self.check_config("--use-config", config, "--run", "mineru_parse.py", pdf)
+        env = run.call_args.kwargs["env"]
+        ready = {"ok": True, "configured": True, "attempted": True, "reachable": True}
+        offline = {**ready, "ok": False, "error": "health unavailable"}
+        for health, calls in ((offline, 0), (ready, 1)):
+            with (self.subTest(health=health),
+                  mock.patch.dict(os.environ, env),
+                  mock.patch.object(sys, "argv", ["mineru_parse.py", str(pdf), "--out", str(self.root)]),
+                  mock.patch.object(mineru, "probe", return_value=health),
+                  mock.patch.object(mineru, "http", return_value=(503, b"")) as http,
+                  contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO())):
+                self.assertEqual(mineru.main(), 2)
+                self.assertEqual(http.call_count, calls)
+            observed = self.check_config("--use-config", config)["mineru"]
+            self.assertTrue(observed["reconfigure_required"])
+            self.assertFalse(observed["uploaded"])
+
+    def test_unavailable_host_state_allows_browser_confirmed_local_parsing(self):
+        pdf = self.root / "paper.pdf"
+        pdf.write_bytes(b"%PDF-synthetic")
+        file_instead_of_directory = self.root.parent / "state-file"
+        file_instead_of_directory.write_text("not a directory", encoding="utf-8")
+        for index, directory in enumerate((self.root / "state", "relative-state", file_instead_of_directory)):
+            with self.subTest(directory=directory), mock.patch.dict(os.environ, {ENV_KEY: self.url}):
+                config = self.root / f"task-{index}.json"
+                initial = self.check_config("--save-config", config, "--pdf", pdf, "--state-dir", directory)
+                self.assertTrue(initial["status"]["required_ok"])
+                self.assertEqual(initial["state_directory"]["status"], "unavailable")
+                self.assertEqual(initial["mineru"]["policy_status"], "unavailable")
+                self.assertFalse(initial["mineru"]["enabled"])
+                self.check_config("--use-config", config, "--summary", code=2, text=True)
+                with mock.patch.object(check_env.subprocess, "run") as launch:
+                    self.check_config("--use-config", config, "--run", "extract_pdf_text_fitz.py", code=2)
+                launch.assert_not_called()
+                local = self.form_config(config, mineru_choice="local",
+                                         action="use" if initial["review"]["status"] == "required" else "")
+                self.assertTrue(local["mineru"]["local_only"])
+                self.assertFalse(local["mineru"]["review_required"])
+                summary = self.check_config("--use-config", config, "--summary", text=True)
+                self.assertIn("本次仅本地解析", summary)
+                self.assertIn("无法读取确认", summary)
+                with mock.patch.object(check_env.subprocess, "run", return_value=mock.Mock(returncode=0)) as launch:
+                    self.check_config("--use-config", config, "--run", "extract_pdf_text_fitz.py", pdf)
+                    self.assertNotIn(ENV_KEY, launch.call_args.kwargs["env"])
+                    launch.reset_mock()
+                    denied = self.check_config("--use-config", config, "--run", "mineru_parse.py", pdf, code=2)
+                    self.assertIn("未启用", denied)
+                    launch.assert_not_called()
+        self.assertFalse((self.root / "state").exists())
+
+    def test_permission_error_is_different_from_no_mineru_confirmation(self):
+        pdf = self.root / "paper.pdf"
+        pdf.write_bytes(b"%PDF-synthetic")
+        missing = self.check_config("--save-config", self.root / "normal.json", "--pdf", pdf)
+        self.assertEqual(missing["mineru"]["policy_status"], "unconfirmed")
+        config = self.root / "unreadable.json"
+        with mock.patch.object(check_env, "mineru_context", side_effect=PermissionError("无读取权限")):
+            blocked = self.check_config("--save-config", config, "--pdf", pdf)
+            self.assertEqual(blocked["mineru"]["policy_status"], "unavailable")
+            self.assertIn("无读取权限", blocked["state_directory"]["error"])
+            local = self.form_config(config, mineru_choice="local")
+        self.assertTrue(local["mineru"]["local_only"])
+        self.assertFalse(local["mineru"]["enabled"])
+
+    def test_unavailable_state_directory_keeps_workspace_python_approval_required(self):
+        baseline = self.root / "baseline.json"
+        self.check_config("--save-config", baseline, "--python", sys.executable)
+        self.check_config("--use-config", baseline, "--review", "save")
+        pdf = self.root / "paper.pdf"
+        pdf.write_bytes(b"%PDF-synthetic")
+        rejected = self.check_config("--save-config", self.root / "task.json", "--pdf", pdf,
+                                     "--state-dir", "relative", code=1)
+        self.assertTrue(rejected["python_confirmation_required"])
+        self.assertIsNone(rejected["placeholders"]["PY"])
+        self.runtime_probe.assert_not_called()
+
+    def test_browser_corrects_state_directory_and_reuses_confirmation(self):
+        pdf = self.root / "paper.pdf"
+        pdf.write_bytes(b"%PDF-synthetic")
+        first = self.root / "first.json"
+        self.check_config("--save-config", first, "--pdf", pdf)
+        confirmed = self.form_config(first)
+        next_config = self.root / "next.json"
+        with mock.patch.dict(os.environ, {"PAPER_READER_STATE_DIR": "invalid-relative"}):
+            status = self.check_config("--save-config", next_config, "--pdf", pdf)
+            self.assertFalse(status["mineru"]["enabled"])
+            fixed = self.form_config(next_config, mineru_choice="reuse", action="",
+                                     state_dir=confirmed["state_directory"]["path"])
+            self.assertEqual(fixed["state_directory"]["source"], "本次指定")
+            self.assertEqual(fixed["mineru"]["policy"], confirmed["mineru"]["policy"])
+            summary = self.check_config("--use-config", next_config, "--summary", text=True)
+            self.assertIn("启用，" + self.url, summary)
+            self.assertIn("确认范围 当前工作区", summary)
+            with mock.patch.object(check_env.subprocess, "run", return_value=mock.Mock(returncode=0)) as launch:
+                self.check_config("--use-config", next_config, "--run", "mineru_parse.py", pdf)
+                self.assertEqual(launch.call_args.kwargs["env"][ENV_KEY], self.url)
+
+    def test_summary_matches_final_runner_configuration(self):
+        pdf = self.root / "paper.pdf"
+        pdf.write_bytes(b"%PDF-synthetic")
+        config = self.root / "task.json"
+        result_dir = self.root / "delivery"
+        memory = self.root / "logs"
+        self.check_config("--save-config", config, "--pdf", pdf, "--no-render", "--write-log",
+                          "--output-dir", result_dir, "--memory-dir", memory)
+        plan = self.form_config(config)
+        summary = self.check_config("--use-config", config, "--summary", text=True)
+        for expected in (str(pdf), sys.executable, "版本 3.13", "--no-render", str(result_dir), str(memory),
+                         "--write-log", "宿主状态目录", "确认范围 当前工作区", "未探活", self.url,
+                         plan["placeholders"]["TMP"]):
+            self.assertIn(expected, summary)
+        with mock.patch.object(check_env.subprocess, "run", return_value=mock.Mock(returncode=0)) as launch:
+            self.check_config("--use-config", config, "--run", "mineru_parse.py", pdf)
+        self.assertEqual(launch.call_args.args[0][0], plan["placeholders"]["PY"])
+        env = launch.call_args.kwargs["env"]
+        self.assertEqual(env["PAPER_READER_MEMORY_DIR"], str(memory))
+        self.assertEqual(env["TMP"], plan["placeholders"]["TMP"])
+        self.assertEqual(env[ENV_KEY], plan["mineru"]["url"])
 
 
 if __name__ == "__main__":

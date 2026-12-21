@@ -9,6 +9,10 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 
+class StaleReviewError(ValueError):
+    """The state shown in a review no longer matches the current task."""
+
+
 def service_url(value):
     """Accept a service base URL suitable for a plain-text task configuration."""
     value = (value or "").strip().rstrip("/")
@@ -31,6 +35,17 @@ def url_origin(value):
     parts = urlsplit(value)
     default_port = 443 if parts.scheme == "https" else 80
     return parts.scheme, parts.hostname, parts.port or default_port
+
+
+def pdf_binding(value):
+    path = Path(value).expanduser().resolve(strict=True)
+    if not path.is_file():
+        raise ValueError("论文输入须为文件")
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return {"pdf": str(path), "sha256": digest.hexdigest()}
 
 
 def write_json(path, value):

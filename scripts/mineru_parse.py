@@ -724,9 +724,14 @@ def main():
 
     status_file = os.environ.get("PAPER_READER_MINERU_STATUS_FILE")
     state = None
+    approval = None
     pdf_content = None
     if status_file:
         url = service_url(_resolve_url(a.url))
+        approval = json.loads(os.environ.get("PAPER_READER_MINERU_APPROVAL", "{}"))
+        if approval.get("url") != url or not approval.get("pdf") or not approval.get("sha256"):
+            print("[MinerU] 未确认本次服务地址和 PDF。", file=sys.stderr)
+            return 4
         state = mineru_status(url, enabled=True, source=os.environ.get("PAPER_READER_MINERU_URL_SOURCE"))
         state_path = Path(status_file)
         state_path.parent.mkdir(parents=True, exist_ok=True)
@@ -774,11 +779,17 @@ def main():
         return 4
     if state is not None:
         try:
+            if Path(pdf).resolve() != Path(approval["pdf"]):
+                print("[MinerU] 实际 PDF 与本次确认不符，请重新核对。", file=sys.stderr)
+                return 4
             pdf_content = read_pdf(pdf)
         except OSError as exc:
             print(f"[错误] 无法读取 PDF：{exc}", file=sys.stderr)
             return 4
         digest = pdf_content[1]
+        if digest != approval["sha256"]:
+            print("[MinerU] PDF 在确认后发生变化，请重新核对。", file=sys.stderr)
+            return 4
         state.update(pdf=os.path.abspath(pdf), pdf_sha256=digest,
                      uploaded=has_upload_receipt(state_path, digest))
         write_json(status_file, state)

@@ -4,7 +4,7 @@
 
 Paper-Reader 将一篇论文 PDF 转换为浅蓝学术风、中文界面的单页图解摘要：页面使用**裁切后的原论文图表**支撑关键结论与核心指标，自绘 SVG 呈现方法框架，所有 CSS/JS 内联，可直接用任意浏览器打开。输出包含一个 HTML、一个 `figures/` 目录，以及一份用于内部审计的 `evidence.json` 证据台账。抽取全文与中间产物只写入任务专属临时目录，不进入交付目录。
 
-当前版本：**v4.1.0**
+当前版本：**v5.0.0**
 
 ## 功能特性
 
@@ -53,7 +53,7 @@ python -m playwright install chromium
    python scripts/check_env.py --json
    ```
 
-2. 在 Agent 对话中调用技能，例如：
+2. 在 Agent 对话中调用技能。每个工作区首次调用时，核对配置来源与生效值，选择使用当前配置、修改本次配置或保存为工作区默认。MinerU 初始关闭，本次启用前会单独确认服务接口和 PDF。例如：
 
    > 用 paper-reader 技能把这篇论文 PDF 提炼成可视摘要：`path/to/paper.pdf`
 
@@ -91,7 +91,7 @@ python scripts/verify_render.py <html>
 ```text
 paper-reader/
 ├── SKILL.md                 # 技能入口：元数据、工作流与不可违反的规则（Agent 首先读取）
-├── VERSION                  # 当前版本号：4.1.0
+├── VERSION                  # 当前版本号：5.0.0
 ├── CHANGELOG.md             # 版本变更记录
 ├── requirements.txt         # 必需依赖：PyMuPDF、pdfplumber、Pillow
 ├── requirements-render.txt  # 可选渲染自查依赖：playwright
@@ -117,6 +117,7 @@ paper-reader/
 
 ## 版本记录
 
+- **v5.0.0（2026-12-21）**：增加工作区首次核对和异常变更复核；MinerU 单次授权绑定服务接口和 PDF 内容。
 - **v4.1.0（2026-12-21）**：展示并保存本次配置，后续脚本沿用选定解释器。MinerU 默认关闭，上传确认按服务地址与 PDF 内容摘要保存。
 
 - **v1.2.4（2026-12-19）**：

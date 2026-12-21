@@ -2,7 +2,7 @@
 name: paper-reader
 description: "paper-reader / 论文可视摘要 / 把论文提炼成可视摘要 / 文献提炼 / PDF 论文总结 / 把论文画成一张图 / 文献速读卡片。把学术论文 PDF 提炼成单文件 HTML 可视摘要：浅蓝学术风、裁切原图、中英双语标题、中文界面；覆盖 PDF 抽取、图形裁切、内容分析、自绘 SVG 流程图与严格布局校验。Machine-independent and host-independent：不使用写死的机器路径或专有工具名，适用于 Codex、Claude Code、Antigravity 及 DSH 等支持脚本执行的 agent。"
 metadata:
-  version: 4.1.0
+  version: 5.0.0
 ---
 
 # Paper-Reader
@@ -27,14 +27,17 @@ metadata:
 
 ## 开工配置与执行
 
-1. 建立本次专属临时目录，使用可启动的 Python 运行 `check_env.py`。`<检查脚本>` 指 skill 的 `scripts/check_env.py`，`<配置文件>` 位于本次临时目录。首次预览不会探测 MinerU 或上传 PDF。
+1. 建立本次专属临时目录，使用可启动的 Python 运行 `check_env.py`。`<检查脚本>` 指 skill 的 `scripts/check_env.py`，`<配置文件>` 位于本次临时目录。传工作区根目录，避免把每篇论文的临时目录或命名后的交付子目录误作新工作区。预检不探测 MinerU、不上传 PDF。
 
    ```text
-   python <检查脚本> --json --save-config <配置文件> --temp-dir <任务临时目录> --output-dir <交付目录>
+   python <检查脚本> --json --workspace <工作区> --save-config <配置文件> --temp-dir <任务临时目录>
    ```
 
-2. **读论文正文、裁图、探测 MinerU 前，先把配置给用户看。** 在对话里简要列出 Python 路径／版本／来源、浏览器／来源及就绪状态、交付与临时目录、日志是否启用、MinerU 地址／来源及已配置、已启用、探活、上传四项状态。显式指定的 Python 无效时说明原因；自动发现发生回退时列出原指定值与实际选择。普通本地任务展示后直接继续。用户给出本次覆盖时，用对应参数重跑预检、展示更新后的结果，无需重复确认已给定的选择。
-3. **每个后续脚本都用保存的配置启动。** `<已选 Python>` 取 `placeholders.PY`，`<配置文件>` 沿用同一份。references 中的脚本命令仅列出脚本名与参数，实际任务一律套用下列入口。自写临时 Python 脚本和依赖安装也用 `<已选 Python>`。
+   若返回 `python_confirmation_required: true`，展示 `config.PY.requested` 的候选路径及来源，说明版本和依赖待查。先等用户确认该路径，或请用户指定本次解释器。用户确认候选路径后，用启动预检的解释器执行 `--use-config <配置文件> --approve-python`，再重跑预检并展示实际版本及依赖。收到解释器确认后仍按下述规则核对整份任务配置。工作区文件中的默认值或核对基线不能替代解释器确认。
+
+2. **读论文正文、裁图和探活前，先看 `review.status`。** `required` 时向用户展示 Python（路径、版本、来源）、浏览器（路径、来源、就绪状态）、交付根目录、临时目录、日志和 MinerU（地址、来源、状态）。有回退时给出原值、实际值和原因。等待用户选择「使用当前配置」「修改本次配置」或「保存为工作区默认」。如果用户选修改，收集覆盖值，刷新同一配置并展示修改结果，再依据用户已给出的选择继续。收到明确选择后，前两种用 `--use-config <配置文件> --review use`，保存默认用 `--review save`。仅展示配置、沉默或超时均不能代替用户选择。
+3. **核对时另问本次是否启用 MinerU。** 默认关闭。用户选择启用时，索要服务接口；已有候选地址时，展示来源并请用户确认该接口或提供新地址。用 `--mineru --mineru-url <接口基础地址>` 刷新预检。单独向用户明确确认「将哪份 PDF 发送到哪个地址」，完整列出两者。只在收到该确认且通过工作区核对后，执行 `--use-config <配置文件> --approve-mineru <PDF>`。随后才可探活并上传。服务不可达时使用本地链路并说明回退。用户关闭 MinerU 时按本地流程继续。
+4. `summary` 时只展示本次配置摘要再继续。本机解释器、渲染能力、交付根目录或日志设置意外变化时会回到 `required`；用户已明确指定的本次覆盖按此次选择执行。日志目录和临时目录可覆盖，每份论文按约定在 `OUTPUT_DIR` 下创建命名的交付子目录。后续脚本通过同一配置启动，`<已选 Python>` 取 `placeholders.PY`。自写临时脚本与依赖安装也用该解释器。
 
    ```text
    <已选 Python> <检查脚本> --use-config <配置文件> --run extract_pdf_text_fitz.py <PDF> <全文文本>
@@ -42,13 +45,13 @@ metadata:
 
 | 项 | 本次覆盖 | 未覆盖时 |
 |---|---|---|
-| Python | `--python` | `PAPER_READER_PYTHON` → 当前解释器 → PATH |
-| 浏览器 | `--chrome` 或 `--no-render` | `CHROME_PATH` → Playwright 缓存 → PATH；预检只判定组件是否找到 |
-| 输出与临时目录 | `--output-dir`、`--temp-dir` | 当前工作区、系统临时目录 |
-| 日志 | `--write-log` 启用，`--memory-dir` 指定目录 | 默认关闭；启用后目录取 `PAPER_READER_MEMORY_DIR` 或工作区默认位置 |
-| MinerU | `--mineru` 启用，`--mineru-url` 覆盖服务地址 | 默认关闭；地址可取 `PAPER_READER_MINERU_URL` |
+| Python | `--python` | 工作区默认 → `PAPER_READER_PYTHON` → 当前解释器 → PATH |
+| 浏览器 | `--chrome`、`--no-render` 或 `--render` | 工作区默认 → `CHROME_PATH` → Playwright 缓存 → PATH；预检只判定组件是否找到 |
+| 交付根目录与临时目录 | `--output-dir`、`--temp-dir` | 交付根目录取工作区默认或当前工作区；临时目录为本次专属目录 |
+| 日志 | `--write-log`、`--no-log`、`--memory-dir` | 可保存工作区默认，初始关闭。无目录偏好时取 `PAPER_READER_MEMORY_DIR` 或工作区默认位置 |
+| MinerU | `--mineru` 选择本次使用，`--mineru-url` 指定接口 | 默认关闭；工作区默认或 `PAPER_READER_MINERU_URL` 只提供候选地址 |
 
-只有用户明确要求使用 MinerU 且确认本次服务地址后才设置 `--mineru`。环境变量只提供地址。展示配置后，先通过任务入口运行 `mineru_parse.py --probe --json`，可达再提交该 PDF。用 `--use-config <配置文件> --json` 复查实际状态。服务不可达时回退本地链路，并在交付说明中写明。[宿主调用、依赖和覆盖用法](references/host-adapters.md)
+使用当前配置只记录已核对基线；保存为工作区默认才持久化配置值。两者使用工作区内的 `.paper-reader/workspace.json`。某项配置首次使用单次覆盖时，首次取消覆盖会核对该项的常规生效值，再建立基线。工作区文件不保存解释器授权、PDF、MinerU 启用授权和本次临时目录。MinerU 授权只在本次配置内有效，换地址或换 PDF 后必须重新确认。[宿主调用、依赖和覆盖用法](references/host-adapters.md)
 
 ## 工作流
 

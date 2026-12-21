@@ -5,14 +5,12 @@
 ## Resources
 
 - `scripts/mineru_parse.py`: **可选增强分支**（2026-10-31 引入）。把「正文抽取 / 表格读数 / 一图多子图归组」交给自托管 MinerU 服务，
-  产出 7 个规整中间件（见 Step 1 · 可选增强）。地址必须来自 `PAPER_READER_MINERU_URL` 或 `--url`；未配置时增强分支禁用、不发起网络请求；不可达时跳过该分支，不影响主流程。启用后 PDF 会上传到该地址，仅在用户要求且地址可信时使用。
+  产出 7 个规整中间件（见 Step 1 · 可选增强）。任务入口默认关闭 MinerU，地址由 `--mineru-url` 或 `PAPER_READER_MINERU_URL` 提供。启用需明确的用户指示，探活失败时走本地链路。
   - 档位默认 `standard`——`flash` 无表格无公式，`advanced` 会把表降级成管道表（实测）。
   - 仅支持 MinerU `/v1/tasks` 协议（创建任务 → 上传链接 → 轮询 → 下载 ZIP，取 `markdown.md` 与 `middle_json.json`）。
   - 内部先试 urllib（自定义 UA），被 403 时自动回退 `curl`。
   - **裁图仍归 fitz**：它只给建议框，不给像素；`suggest_clip_pt` 默认不含题注，落地裁切时按本 skill 默认规则排除题注。
-- `scripts/check_env.py`: 环境自检。`--parser` 额外探活 MinerU（仅在 `PAPER_READER_MINERU_URL` 已配置时；未配置/不加参数则**完全不发网络请求**），
-  `--json` 输出的 `status.parser_available` 可直接分支；同时检测 Python 依赖与可用浏览器，只提供检测结果和安装建议，不修改环境。
-  回归测试：`tests/test_mineru_config.py`（覆盖未配置不联网、`--url` 优先于环境变量、未配置/不可达分支；不依赖真实服务）。
+- `scripts/check_env.py`: 环境预检与配置入口。`--json --save-config` 记录来源与生效值，`--use-config … --run SCRIPT …` 固定解释器与相关配置。普通预检不联网，显式 `--parser` 可探活。`--use-config … --json` 汇总配置与实际 MinerU 状态。[调用示例](host-adapters.md#单次配置)
 - `scripts/extract_pdf_text.py`: helper to extract text and tables from large PDFs using `pdfplumber`.
 - `scripts/extract_pdf_text_fitz.py`: fallback helper using PyMuPDF for double-column or scrambled PDFs.
 - `scripts/extract_figures.py`: helper to crop figures from PDFs (pdfplumber + PyMuPDF), producing `figures/` and `extraction_summary.json` with page / label / section / caption. 默认**排除原题注**；需要题注时加 `--include-caption`。依赖文字密度启发式，复杂版式容易裁错——**优先用 `crop_figures_bbox.py`**。

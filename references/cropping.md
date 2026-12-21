@@ -8,10 +8,10 @@
 
 服务地址**没有内置默认值**；须设置 `PAPER_READER_MINERU_URL`（或显式 `--url`）才启用。迁移到其他机器时只需配置该变量；未配置时增强分支禁用，不探测、不发起网络请求。
 
-**只在用户明确要求使用 MinerU 且已配置地址后**，再跑 `python scripts/check_env.py --parser`；不得把它当作默认开工探测。可达才继续，不可达**直接跳到下面的常规链路**（两者结果必须一致，不要因为服务掉了就认为流程失败）。启用该分支会把论文 PDF 上传到该地址，只对用户指定的可信地址使用。
+**只在用户明确要求使用 MinerU 且确认本次服务地址后**，用任务配置入口运行 `mineru_parse.py --probe --json`。可达才继续，不可达直接执行下面的本地提取与裁切。[宿主调用](host-adapters.md)
 
 ```bash
-python scripts/mineru_parse.py <pdf路径> --out <输出目录>
+<已选 Python> <检查脚本> --use-config <配置文件> --run mineru_parse.py <pdf路径> --out <输出目录>
 # 只探活：--probe [--json]；换档位：--tier standard（默认）
 ```
 
@@ -112,7 +112,7 @@ python scripts/mineru_parse.py <pdf路径> --out <输出目录>
 > **判据（10 秒）**：`rect.x1 < 300` 而 `clip.x1 > 400` → 必污染，显式重裁到 `x1 = 292`。
 
 1. Check whether the PDF is small enough to be read directly with the host's file viewer. If it is >256KB, use the bundled Python script `scripts/extract_pdf_text.py` with the Python environment reported by `scripts/check_env.py`:
-   - Python：用 `check_env.py --json` 解析出的解释器（`PAPER_READER_PYTHON` → 当前解释器 → PATH）
+   - Python：沿用本次保存的配置与 `placeholders.PY`。
    - 包：`pdfplumber` 用于取文本；`PyMuPDF`（import 名 `fitz`）用于取文本与裁图（必需）
 2. Save the extracted text to a temporary file (e.g. `<临时目录>/pdf_text.txt`) and read it.
 3. If `pdfplumber` output is scrambled due to double-column layout, fall back to PyMuPDF (`fitz`) extraction:

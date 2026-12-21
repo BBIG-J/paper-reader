@@ -61,6 +61,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+from pathlib import Path
+
+from task_config import (has_upload_receipt, mineru_status, read_mineru_observation,
+                         record_probe, service_url, upload_receipt_path, url_origin, write_json)
 
 # ---------------------------------------------------------------- 服务地址
 def _resolve_url(url=None):
@@ -98,7 +102,8 @@ def _curl(method, url, data=None, ctype=None, timeout=120, headers=None):
     exe = shutil.which("curl")
     if not exe:
         raise RuntimeError("urllib 被拒且系统无 curl，无法继续")
-    cmd = [exe, "-sS", "-m", str(timeout), "-X", method, url]
+    cmd = [exe, "-sS", "-m", str(timeout), "-X", method,
+           "--write-out", r"\n%{http_code}", url]
     hdrs = dict(headers or {})
     if ctype:
         hdrs.setdefault("Content-Type", ctype)
@@ -117,7 +122,8 @@ def _curl(method, url, data=None, ctype=None, timeout=120, headers=None):
                 cmd += ["--data-binary", "@-"]
         p = subprocess.run(cmd, input=(None if tmp else data),
                            capture_output=True, timeout=timeout + 10)
-        return 0 if p.returncode == 0 else p.returncode, p.stdout
+        body, _, status = p.stdout.rpartition(b"\n")
+        return (int(status) if not p.returncode and status.isdigit() else 0), body
     finally:
         if tmp and os.path.exists(tmp):
             os.unlink(tmp)
@@ -139,12 +145,12 @@ def http(method, path, data=None, ctype=None, timeout=120, url=None, headers=Non
         body = e.read()
         if e.code in (401, 403):
             code, out = _curl(method, full, data, None, timeout, headers=hdrs)
-            if code == 0:
-                return 200, out
+            if code:
+                return code, out
         return e.code, body
     except Exception:
         code, out = _curl(method, full, data, None, timeout, headers=hdrs)
-        return (200 if code == 0 else code), out
+        return code, out
 
 
 def _json(body):
@@ -160,7 +166,8 @@ def probe(url=None, timeout=4):
 
     仅接受提供 `/v1/tasks` 协议的 MinerU。
     """
-    info = {"ok": False, "configured": False, "url": None, "version": None,
+    info = {"ok": False, "configured": False, "attempted": False, "reachable": None,
+            "url": None, "version": None,
             "output_formats": [], "sources": [], "api": None, "error": None}
     try:
         resolved = _resolve_url(url)
@@ -170,7 +177,10 @@ def probe(url=None, timeout=4):
     info["configured"] = True
     info["url"] = resolved
     try:
+        info["attempted"] = True
+        info["reachable"] = False
         st, body = http("GET", "/v1/health", timeout=timeout, url=url)
+        info["reachable"] = st > 0
         d = _json(body)
         if st == 200 and isinstance(d, dict) and d.get("status") == "ok":
             info["version"] = d.get("version")
@@ -203,17 +213,20 @@ def _result_from_zip(body):
     return md, middle
 
 
-def parse_task(pdf_path, tier=DEFAULT_TIER, url=None, timeout=600, poll=1.0):
+def read_pdf(pdf_path):
+    with open(pdf_path, "rb") as pdf_file:
+        blob = pdf_file.read()
+    return blob, hashlib.sha256(blob).hexdigest()
+
+
+def parse_task(pdf_path, tier=DEFAULT_TIER, url=None, timeout=600, poll=1.0, *,
+               upload_status=None, pinned_origin=None, pdf_content=None):
     """新版 MinerU API：/v1/tasks 创建 → 上传链接 → 轮询 → 下载 ZIP。
 
     返回 (res, meta, elapsed)；res 保持 files[0].content 结构，供后续规整中间件消费。
     """
-    size = os.path.getsize(pdf_path)
-    h = hashlib.sha256()
-    with open(pdf_path, "rb") as f:
-        blob = f.read()
-        h.update(blob)
-    sha = h.hexdigest()
+    blob, sha = pdf_content if pdf_content is not None else read_pdf(pdf_path)
+    size = len(blob)
 
     payload = {
         "tier": tier,
@@ -238,12 +251,23 @@ def parse_task(pdf_path, tier=DEFAULT_TIER, url=None, timeout=600, poll=1.0):
     fdesc = files[0]
     up = fdesc.get("upload")
     if up:
-        link = urllib.parse.urljoin(_resolve_url(url), up.get("url") or "")
+        upload_url = up.get("url")
+        if not upload_url:
+            raise RuntimeError("服务未返回 PDF 上传地址")
+        link = urllib.parse.urljoin(_resolve_url(url), upload_url)
+        if pinned_origin and url_origin(link) != pinned_origin:
+            raise RuntimeError("服务返回的上传地址与本次确认的 MinerU 服务不同源")
         hdrs = dict(up.get("headers") or {})
         hdrs.setdefault("Content-Type", "application/octet-stream")
+        if upload_status:
+            upload_status("pending_confirmation")
         st, body = http("PUT", link, blob, None, 300, url, headers=hdrs)
-        if st != 200:
-            raise RuntimeError("upload_task_file 失败 (%s): %s" % (st, body[:300]))
+        if not 200 <= st < 300:
+            raise RuntimeError("PDF 上传未获服务确认（HTTP %s）" % (st or "无响应"))
+        if upload_status:
+            upload_status("confirmed")
+    elif upload_status and fdesc.get("status") == "completed":
+        upload_status("reused")
 
     deadline = time.time() + timeout
     detail = None
@@ -273,6 +297,8 @@ def parse_task(pdf_path, tier=DEFAULT_TIER, url=None, timeout=600, poll=1.0):
     if target.get("status") != "completed" or not target.get("result_url"):
         raise RuntimeError("文件未完成 status=%s %s" %
                            (target.get("status"), target.get("error") or ""))
+    if not up and fdesc.get("status") != "completed" and upload_status:
+        upload_status("reused")
     result_url = urllib.parse.urljoin(_resolve_url(url), target["result_url"])
     st, body = http("GET", result_url, timeout=300, url=url)
     if st != 200:
@@ -678,10 +704,12 @@ def write_manifest(path, info, blocks, tables, figs, raw, dt):
 def main():
     try:
         sys.stdout.reconfigure(encoding="utf-8")
+        sys.stderr.reconfigure(encoding="utf-8")
     except Exception:
         pass
 
-    ap = argparse.ArgumentParser(description="MinerU 预解析（Paper-Reader 可选增强分支）")
+    ap = argparse.ArgumentParser(description="MinerU 预解析（Paper-Reader 可选增强分支）",
+                                 allow_abbrev=False)
     ap.add_argument("pdf", nargs="?", help="待解析 PDF 路径")
     ap.add_argument("--out", help="输出目录（默认与 PDF 同级的 mineru_out/）")
     ap.add_argument("--tier", default=DEFAULT_TIER,
@@ -694,8 +722,39 @@ def main():
                     help="MinerU 服务地址（未传时取 PAPER_READER_MINERU_URL；两者都未设置则增强分支禁用）")
     a = ap.parse_args()
 
-    if a.probe:
+    status_file = os.environ.get("PAPER_READER_MINERU_STATUS_FILE")
+    state = None
+    pdf_content = None
+    if status_file:
+        url = service_url(_resolve_url(a.url))
+        state = mineru_status(url, enabled=True, source=os.environ.get("PAPER_READER_MINERU_URL_SOURCE"))
+        state_path = Path(status_file)
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        if a.probe:
+            state.update(read_mineru_observation(state_path))
+
+    def probe_service():
         info = probe(a.url)
+        if state is not None:
+            state.pop("error", None)
+            record_probe(state, info)
+            write_json(status_file, state)
+        return info
+
+    def record_upload(stage):
+        if state is not None:
+            if stage == "confirmed":
+                digest = state["pdf_sha256"]
+                write_json(upload_receipt_path(state_path, digest), {"pdf_sha256": digest})
+            state.update(upload=stage, uploaded=has_upload_receipt(state_path, state["pdf_sha256"]))
+            write_json(status_file, state)
+        if stage == "confirmed":
+            print("[MinerU] PDF 已上传，服务端已确认接收", flush=True)
+        elif stage == "reused":
+            print("[MinerU] 服务端复用文件，本次未上传 PDF", flush=True)
+
+    if a.probe:
+        info = probe_service()
         if a.json:
             print(json.dumps(info, ensure_ascii=False))
         else:
@@ -713,11 +772,21 @@ def main():
     if not os.path.isfile(pdf):
         print("[错误] 文件不存在: %s" % pdf, file=sys.stderr)
         return 4
+    if state is not None:
+        try:
+            pdf_content = read_pdf(pdf)
+        except OSError as exc:
+            print(f"[错误] 无法读取 PDF：{exc}", file=sys.stderr)
+            return 4
+        digest = pdf_content[1]
+        state.update(pdf=os.path.abspath(pdf), pdf_sha256=digest,
+                     uploaded=has_upload_receipt(state_path, digest))
+        write_json(status_file, state)
 
     out = a.out or os.path.join(os.path.dirname(os.path.abspath(pdf)), "mineru_out")
     os.makedirs(out, exist_ok=True)
 
-    info = probe(a.url)
+    info = probe_service()
     if not info["ok"]:
         if not info.get("configured"):
             print("[MinerU] %s" % info["error"], file=sys.stderr)
@@ -727,7 +796,9 @@ def main():
         return 2
 
     try:
-        res, meta, dt = parse_task(pdf, a.tier, a.url)
+        res, meta, dt = parse_task(pdf, a.tier, a.url, upload_status=record_upload,
+                                   pinned_origin=url_origin(state["url"]) if state else None,
+                                   pdf_content=pdf_content)
         fid = meta.get("file_id")
         print("[1/3] MinerU task 完成 %.1fs  file_id=%s" % (dt, fid))
     except Exception as e:

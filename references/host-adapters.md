@@ -22,9 +22,26 @@
 | 变量 | 作用 | 缺省 |
 |---|---|---|
 | `PAPER_READER_PYTHON` | 指定运行脚本的 Python | 当前解释器或 PATH 中带 PyMuPDF 的 Python |
-| `PAPER_READER_MEMORY_DIR` | 任务日志目录 | `<工作区>/.paper-reader/memory` |
+| `PAPER_READER_MEMORY_DIR` | 用户启用日志时的目录 | `<工作区>/.paper-reader/memory` |
 | `CHROME_PATH` | 渲染自查使用的浏览器 | 自动探测（含 Playwright 缓存、系统 Chrome/Edge） |
-| `PAPER_READER_MINERU_URL` | MinerU 服务地址 | 未设置 = 增强分支禁用（不探测） |
+| `PAPER_READER_MINERU_URL` | 预配置 MinerU 服务地址 | 未设置；设置地址不会启用 |
+
+## 单次配置
+
+预检输出的 `config` 包含生效值、来源及回退原因，`python_version` 是所选解释器的版本。`placeholders` 保持兼容。仅查看配置可省略 `--save-config`。自写临时脚本和安装依赖时直接用 `placeholders.PY`。
+
+在 PowerShell 中，`$check` 指 `scripts/check_env.py` 的实际路径，`$config` 位于任务临时目录。`$userPython`、`$taskTmp` 和 `$outDir` 由本次任务提供。读取配置后先汇报实际值，再运行后续脚本。
+
+```powershell
+python $check --json --save-config $config --python $userPython --temp-dir $taskTmp --output-dir $outDir
+$preview = Get-Content -LiteralPath $config -Raw -Encoding UTF8 | ConvertFrom-Json
+$taskPython = $preview.placeholders.PY
+& $taskPython $check --use-config $config --run extract_pdf_text_fitz.py $pdf $paperText
+```
+
+没有用户覆盖时省略对应参数。`--python` 指定值无效时核心流程不通过；`--chrome` 指定值无效时渲染未就绪。自动模式下环境变量失效时允许回退，配置会注明。`--no-render` 可关闭渲染。日志只有用户启用后才传 `--write-log`。各脚本的输入与输出路径仍显式传参。
+
+调整本次设置时重新保存到同一配置文件，可继续查看该任务的 MinerU 状态。独立任务使用新的配置文件。上传确认按服务地址与 PDF 内容 SHA-256 保存；更换服务会切换所查看的记录，旧的仅按路径保存的确认显示为无法核验。
 
 ## 依赖安装
 
@@ -57,13 +74,13 @@ python -m playwright install chromium
 - HTML 与 `figures/` 必须放在同一个输出目录内；图片引用使用相对路径。
 - 用宿主支持的方式把最终 HTML 展示给用户；如果宿主只能返回文本，给出绝对路径与打开说明。
 
- ## 可选增强（MinerU）
+## 可选增强（MinerU）
 
-- MinerU **没有内置默认地址**：需显式设置 `PAPER_READER_MINERU_URL`（或用 `--url` 临时指定）；未设置时增强分支禁用，不发起网络探测。迁移到其他机器时配置该变量即可。
-- 只有在用户明确要求使用 MinerU 且地址已配置时，才运行 `python scripts/check_env.py --parser` 探测；服务不可达时**自动跳过，不得报错**。
-- 启用该分支会把论文 PDF 上传到配置的地址；默认不启用，仅对用户指定的可信地址使用，非 loopback 地址应有 HTTPS 或可信网络隔离。
+- 用户明确选择地址和使用 MinerU 后，在预检传 `--mineru`。可用 `--mineru-url` 单次覆盖基础地址，优先于环境变量。基础地址不带凭据、查询参数或片段；非 loopback 服务使用 HTTPS 或可信隔离网络。
+- 展示配置后，通过任务入口执行 `--run mineru_parse.py --probe --json`。此步不提交文件。探活失败便走本地提取与裁切，并说明回退。
+- 探活通过后执行 `--run mineru_parse.py <PDF> --out <临时目录>`。任务入口仅向与已确认服务同源的上传地址发送 PDF。用 `--use-config <配置文件> --json` 查看实际状态。`probe` 区分未执行、通过与失败。`upload` 区分未尝试、待确认、已获服务确认及服务端复用。
 - 裁图像素仍由本地 PyMuPDF 渲染；MinerU 仅提供文本/表格/图组建议。
-- 服务地址不写进页面文案；需要临时覆盖时用 `mineru_parse.py --url`。
+- 服务地址不写进页面文案。直接调用 `check_env.py --parser` 或 `mineru_parse.py --probe` 仍可显式探活。调试时直接调用 `mineru_parse.py <PDF>` 表示调用方明确请求上传。
 
 ## 更新与版本
 

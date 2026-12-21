@@ -2,7 +2,7 @@
 name: paper-reader
 description: "paper-reader / 论文可视摘要 / 把论文提炼成可视摘要 / 文献提炼 / PDF 论文总结 / 把论文画成一张图 / 文献速读卡片。把学术论文 PDF 提炼成单文件 HTML 可视摘要：浅蓝学术风、裁切原图、中英双语标题、中文界面；覆盖 PDF 抽取、图形裁切、内容分析、自绘 SVG 流程图与严格布局校验。Machine-independent and host-independent：不使用写死的机器路径或专有工具名，适用于 Codex、Claude Code、Antigravity 及 DSH 等支持脚本执行的 agent。"
 metadata:
-  version: 4.0.0
+  version: 4.1.0
 ---
 
 # Paper-Reader
@@ -25,47 +25,30 @@ metadata:
 
 输出目录只保留**一个 HTML + 一个 figures 目录 + 一个 evidence.json（内部审计台账）**，放在当前工作区下以 `可视摘要_<短主题>_<第一作者><年份>/` 命名的文件夹内。抽取全文文本（`paper_text.txt`）放在本次任务专属临时目录，不进入交付目录。
 
-## 环境准备（任务开头执行一次）
+## 开工配置与执行
 
-所有脚本只用 Python 标准库 + 跨平台包，不依赖任何固定用户名、盘符或 IDE。先自检：
+1. 建立本次专属临时目录，使用可启动的 Python 运行 `check_env.py`。`<检查脚本>` 指 skill 的 `scripts/check_env.py`，`<配置文件>` 位于本次临时目录。首次预览不会探测 MinerU 或上传 PDF。
 
-```bash
-python scripts/check_env.py
-# 机器可读：
-python scripts/check_env.py --json
-```
+   ```text
+   python <检查脚本> --json --save-config <配置文件> --temp-dir <任务临时目录> --output-dir <交付目录>
+   ```
 
-自检会解析并打印：
+2. **读论文正文、裁图、探测 MinerU 前，先把配置给用户看。** 在对话里简要列出 Python 路径／版本／来源、浏览器／来源及就绪状态、交付与临时目录、日志是否启用、MinerU 地址／来源及已配置、已启用、探活、上传四项状态。显式指定的 Python 无效时说明原因；自动发现发生回退时列出原指定值与实际选择。普通本地任务展示后直接继续。用户给出本次覆盖时，用对应参数重跑预检、展示更新后的结果，无需重复确认已给定的选择。
+3. **每个后续脚本都用保存的配置启动。** `<已选 Python>` 取 `placeholders.PY`，`<配置文件>` 沿用同一份。references 中的脚本命令仅列出脚本名与参数，实际任务一律套用下列入口。自写临时 Python 脚本和依赖安装也用 `<已选 Python>`。
 
-| 项 | 来源 | 用途 |
+   ```text
+   <已选 Python> <检查脚本> --use-config <配置文件> --run extract_pdf_text_fitz.py <PDF> <全文文本>
+   ```
+
+| 项 | 本次覆盖 | 未覆盖时 |
 |---|---|---|
-| `PY` | `PAPER_READER_PYTHON` → 当前解释器 → PATH | 后续所有命令使用的解释器 |
-| `TMP` | 系统临时目录 | 临时脚本与截图 |
-| `SKILL_DIR` | 本 skill 所在目录 | 定位 references/scripts |
-| `CHROME` | `CHROME_PATH` → Playwright/系统浏览器 | 仅渲染级自查，可缺省 |
-| `MEMORY_DIR` | `PAPER_READER_MEMORY_DIR` → `<工作区>/.paper-reader/memory` | 可选任务日志 |
+| Python | `--python` | `PAPER_READER_PYTHON` → 当前解释器 → PATH |
+| 浏览器 | `--chrome` 或 `--no-render` | `CHROME_PATH` → Playwright 缓存 → PATH；预检只判定组件是否找到 |
+| 输出与临时目录 | `--output-dir`、`--temp-dir` | 当前工作区、系统临时目录 |
+| 日志 | `--write-log` 启用，`--memory-dir` 指定目录 | 默认关闭；启用后目录取 `PAPER_READER_MEMORY_DIR` 或工作区默认位置 |
+| MinerU | `--mineru` 启用，`--mineru-url` 覆盖服务地址 | 默认关闭；地址可取 `PAPER_READER_MINERU_URL` |
 
-依赖安装（如自检提示缺失）：
-
-在 `scripts/` 所在目录（即本 skill 根目录）执行：
-
-```bash
-python -m pip install -r requirements.txt
-# 仅渲染级自查需要：
-python -m pip install -r requirements-render.txt
-python -m playwright install chromium   # 或复用 CHROME_PATH 指向的本地浏览器
-```
-
-环境变量（均非必须）：
-
-- `PAPER_READER_PYTHON`：指定解释器。
-- `PAPER_READER_MEMORY_DIR`：任务日志目录。
-- `CHROME_PATH`：本地 Chromium/Chrome 可执行文件。
-- `PAPER_READER_MINERU_URL`：MinerU 服务地址（可选，无内置默认值；设置后才启用增强分支）。
-
-MinerU 没有内置默认地址：仅在用户明确要求使用且已设置 `PAPER_READER_MINERU_URL`（或本次显式传入 `--url`）时才探测/使用。未配置时增强分支禁用，不探测、不联网。启用后论文 PDF 会被上传到该服务地址；只对用户指定的可信地址使用，非 loopback 地址应有 HTTPS 或可信网络隔离。
-
-**任何脚本都会在启动时自行解析上述环境值**；不要手工把用户名、盘符或 IDE 路径写进命令。若某个客户端没有 shell，按 [references/host-adapters.md](references/host-adapters.md) 用其文件/终端工具执行等价命令。
+只有用户明确要求使用 MinerU 且确认本次服务地址后才设置 `--mineru`。环境变量只提供地址。展示配置后，先通过任务入口运行 `mineru_parse.py --probe --json`，可达再提交该 PDF。用 `--use-config <配置文件> --json` 复查实际状态。服务不可达时回退本地链路，并在交付说明中写明。[宿主调用、依赖和覆盖用法](references/host-adapters.md)
 
 ## 工作流
 
@@ -155,7 +138,7 @@ SVG 内禁止 `<sub>/<sup>/<br>/<span>`；下标使用 `<tspan>`。回路需独�
 
 按顺序执行：
 
-1. **环境**：`python scripts/check_env.py`；确认 `required_ok`。
+1. **环境**：读取本次配置，确认 `required_ok`，校验命令继续使用同一配置。
 2. **证据台账（新任务必跑）**：
    ```bash
    python scripts/check_evidence.py <html> <paper_text.txt> evidence.json
@@ -180,7 +163,7 @@ SVG 内禁止 `<sub>/<sup>/<br>/<span>`；下标使用 `<tspan>`。回路需独�
 ## 交付与日志
 
 1. 将最终 HTML、`figures/` 与 `evidence.json` 作为交付物展示/发送给用户（用当前客户端支持的文件展示方式；不要假设工具名）。
-2. 可选日志：若环境支持 `memory_dir`，向其中今天的 `YYYY-MM-DD.md` 追加简短记录（主题、PDF、产物路径、校验结果）。不要再读写任何 IDE 专属的 `MEMORY.md` 路径。
+2. 可选日志：只有用户启用本次日志时，才向已展示的日志目录追加 `YYYY-MM-DD.md`（主题、PDF、产物路径、校验结果）。
 3. **可选 references 回流**：只有本次发现**可复用的新坑、版式参数或规则**，且有原文、实测或校验证据，才运行 `python scripts/update_references.py add ...` 写入对应 reference（默认 `case-library`）；`--dry-run` 先预览。脚本会追加结构化条目、重建 `references/updates.md`、同步 `CHANGELOG.md`/`VERSION`/`SKILL.md` 版本（默认 patch），重复内容自动去重。不要将一次性任务日志写入 references；维护说明见 [references/maintenance.md](references/maintenance.md)。
 4. 跨项目偏好由用户明确提供时，写入 `memory_dir/MEMORY.md`（若用户启用了记忆），否则只在本次交付中体现。
 5. **临时产物清理（收尾）**：任务开始时在 `<TMP>` 下建立本次任务专属子目录，把全文、裁图、截图、生成脚本及 SVG 中间产物统一放在其中。交付并确认校验通过后，只清理该任务目录；校验失败、交付失败或用户要求排查时保留目录，并在最终说明中给出路径。不得删除最终 HTML、`figures/`、`evidence.json`、源 PDF、日志和备份，也不得清理整个系统临时目录。清理失败（如文件被占用）不阻塞交付，保留现场并说明即可。
@@ -204,7 +187,7 @@ SVG 内禁止 `<sub>/<sup>/<br>/<span>`；下标使用 `<tspan>`。回路需独�
 ## 迁移提示
 
 - 机器路径、IDE 专属路径与工具名已移除；所有运行时路径由 `scripts/check_env.py` 解析。
-- MinerU 无内置默认地址；未配置 `PAPER_READER_MINERU_URL` 时增强分支禁用；配置后仅在用户明确要求时探测，不可达时自动跳过。
+- MinerU 无内置默认地址。任务入口默认关闭 MinerU，地址配置、启用、探活及服务端确认收件分别记录。
 - 裁切默认排除原题注，与项目 2026-11-26 起的偏好一致。
 - 校验脚本统一使用 Python；渲染级自查使用 `verify_render.py`。
 - 新增证据台账：新任务生成 `evidence.json`，页面 `.conclusion` / `.fig-explain` 用 `data-claim` 关联；`check_l2.py` 23 项、数值全形态与 claim 校验；无台账时第 23 项失败，仅核对历史旧页面时才可显式加 `--allow-no-evidence`。

@@ -9,8 +9,8 @@
   · 期望值全部按生成逻辑现算，不硬编码任何单篇数字
   · 窗口一律按块边界切（<figure>…</figure>），不用固定字符窗口
   · 正文、图表与派生值使用同一证据台账，见 references/evidence.md。
-  · 新任务先跑 check_evidence.py；本脚本会自动读取 HTML 同目录的
-    evidence.json，也可用 --evidence=... 显式指定。
+  · 本脚本执行全量证据校验，默认读取 HTML 同目录的 evidence.json，
+    也可用 --evidence=... 显式指定。需要详细错误时可独立调用 check_evidence.py。
   · 默认必须提供台账（缺台账 → 第 23 项 FAIL）；只有核对历史旧页面时，
     才显式加 --allow-no-evidence 降级为 WARN。
 """
@@ -189,7 +189,7 @@ if _ev is not None:
         '页面数字缺失 %d %s；台账数值问题 %d %s'
         % (len(_miss), _miss[:5], len(_num_bad), _num_bad[:2]))
 else:
-    # 三位小数：旧页面兼容口径；新任务必须用 check_evidence.py。
+    # 三位小数：旧页面兼容口径；新任务须提供证据台账供 L2 全量校验。
     # 边界守卫：arXiv 编号 2610.28480 里的 "0.284" 只是子串，不算独立三位小数
     nums3 = sorted(set(re.findall(r'(?<![\d.])\d\.\d{3}(?!\d)', text)))
     miss3 = [x for x in nums3 if x not in full_n]
@@ -323,7 +323,7 @@ else:
             '未提供 evidence.json；--allow-no-evidence 仅作历史页面兼容')
     else:
         rec(23, 'claim → 证据台账', False,
-            '未提供 evidence.json；新任务必须生成并运行 check_evidence.py')
+            '未提供 evidence.json；请生成证据台账后重跑 L2')
 
 # ============ 输出 ============
 print('=' * 88)

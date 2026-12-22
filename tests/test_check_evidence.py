@@ -67,6 +67,43 @@ class CalculationEvidenceTests(unittest.TestCase):
                 if not valid:
                     self.assertIn("does not match the operation and rounding", result["errors"][0])
 
+    def test_ratio_and_percentage_require_matching_units_and_result_scales(self):
+        self.source.write_text("The first value was 4. The second was 2.", encoding="utf-8")
+        ev = {"type": "text", "location": "Results", "quote": "The first value was 4. The second was 2."}
+        inputs = [{"value": "4", "evidence": 1}, {"value": "2", "evidence": 1}]
+        for operation, value, unit, valid in (
+            ("ratio", "2", "无量纲", True),
+            ("ratio", "2%", "%", False),
+            ("ratio", "2", "%", False),
+            ("percentage", "200%", "%", True),
+            ("percentage", "2%", "%", False),
+            ("percentage", "200%", "无量纲", False),
+            ("percentage", "200", "%", False),
+        ):
+            with self.subTest(operation=operation, value=value, unit=unit):
+                calculation = {"type": "calculation", "operation": operation, "inputs": inputs,
+                               "result": value, "unit": unit, "basis": "The second value is the denominator"}
+                result = self.check(f"{CALCULATION_LABEL}，结果为{value}。", [ev, calculation])
+                self.assertEqual(result["ok"], valid, result["errors"])
+
+    def test_percent_difference_is_in_points_and_percent_mean_stays_percent(self):
+        quote = "The first group had 25%. The second group had 10%; absolute total 40."
+        self.source.write_text(quote, encoding="utf-8")
+        ev = {"type": "text", "location": "Results", "quote": quote}
+        for operation, second, value, unit, valid in (
+            ("difference", "10%", "15", "百分点", True),
+            ("difference", "10%", "15%", "%", False),
+            ("difference", "10%", "15", "无量纲", False),
+            ("mean", "10%", "17.5%", "%", True),
+            ("mean", "40", "32.5", "无量纲", False),
+        ):
+            with self.subTest(operation=operation, value=value, unit=unit):
+                calculation = {"type": "calculation", "operation": operation,
+                               "inputs": [{"value": "25%", "evidence": 1}, {"value": second, "evidence": 1}],
+                               "result": value, "unit": unit, "basis": "Values from the same comparison"}
+                result = self.check(f"{CALCULATION_LABEL}，结果为{value}。", [ev, calculation])
+                self.assertEqual(result["ok"], valid, result["errors"])
+
     def test_relative_change_uses_the_second_input_as_baseline(self):
         calculation = {**self.calculation, "operation": "percent_change", "places": 1, "result": "-28.0%",
                        "unit": "%", "basis": "Second group as baseline"}

@@ -6,33 +6,31 @@
 
 ## 页面导航
 
-正文包含三大区和 3.1–3.5。默认目录有 8 个落点，也可使用仅列三大区的模式。
-**长页面没有页内导航 = 交付缺陷**，每篇都必须带一条目录。
+每篇摘要须注入一条页内目录。正文遵循下方[三个大区的结构](#step-4-design-html-structure)，两种目录模式共用同一正文。
 
-**形态：桌面左侧竖栏 + 窄屏顶部横条**（2026-11-03 按用户要求由「只做横条」改为左侧竖栏）：
+目录样式由 `inject_toc.py` 生成，直接使用脚本注入的样式。
 
 - **≥961px**：`.wrap` 改两列栅格 `198px minmax(0,1fr)`、列距 26px，目录占第 1 列，
-  `position:sticky; top:14px; align-self:start`，`grid-row:1/span 200` 让吸附区间覆盖全页。
-  正文由 1152px 收窄到 926px（实测本文 13 张表零内部滚动、SVG 比例不变）。
-- **≤960px**：`.wrap` 回落 `display:block`，目录变回顶部横条、`ol` 横向滚动。
-  **不要把竖栏硬塞进窄屏**——900px 视口下正文只剩 628px，`min-width:760px` 的表必须内部滚动。
-- 不做抽屉/浮层：要额外一层 JS 与焦点管理，收益不抵风险。
-- 两栏时 **masthead 也跟着进第 2 列**（不跨栏），否则目录会从报头下方才开始，首屏又看不见（硬边界 5）。
+  `position:sticky; top:14px; align-self:start`，`grid-row:1/span 200` 让吸附区间覆盖全页。masthead 和正文排在第 2 列。
+- **≤960px**：`.wrap` 回落 `display:block`，目录以 `position:sticky; top:0` 吸附在顶部。
+  `.toc ol` 用 `overflow-x:auto` 在容器内横向滚动，条目用 `flex:0 0 auto`，链接用 `white-space:nowrap`。
 
 | 项 | 规定 |
 |---|---|
-| DOM 位置 | `.wrap` 的**第一个子元素**（栅格第 1 列），masthead 与全部 section 排在第 2 列。sticky 从首屏起生效。**不要放到 masthead 之后**——masthead 实测高 526–968px，放后面在 900×650 / 768×700 / 420×700 三种常见窗口一进来就看不见目录（2026-11-03 用户实测反馈） |
-| 条目来源 | `full` 按 DOM 顺序收录 `h2.sec-title` 和 `h3.sub`，`h2-only` 按同一顺序只收录三个 `h2.sec-title`。正文子节保留。 |
+| DOM 位置 | 目录是 `.wrap` 的第一个子元素，masthead 紧随其后并保持普通流布局。 |
+| 条目来源 | `full` 按 DOM 顺序收录三个 `h2.sec-title` 和五个 `h3.sub`，共 8 项。`h2-only` 只收录三个 `h2.sec-title`。 |
 | 条目文本 | 去掉 `<small>`（英文副题）与 `<span class="en">`；**先去编号再计长**——编号不占 14 字预算（2026-11-03 实测：`1研究内容一句话 & 核心指标` 被按 15 字判超长、误加 `…`，实为 14 字恰好不截）；遇 `——` 截断；超 14 字加 `…`；**`title` 写编号之后的完整标题（含 `——` 后副题），不是截断结果**，否则悬停与标签同样长、等于没有 tooltip |
 | 锚点 id | 先复用标题自己的 id，`h2` 没有 id 时可复用所在的 `<section id>`。仍缺失时按章节号生成，如 `sec-31`；同名冲突依次加 `-2`、`-3`。 |
-| 遮挡防护 | 由注入脚本自动加 `scroll-margin-top`：窄屏横条为 **58px**，桌面侧栏（≥961px）为 **22px**。不要手工改成全局固定值；缺它标题会被目录条压住 |
-| 无 JS 可用 | 目录本身是原生 `<a href="#id">`；JS 只做 `aria-current` 高亮 + 窄屏自动居中，**删掉 `<script>` 后仍可点击跳转** |
+| 锚点留白 | 注入脚本设置 `scroll-margin-top`，桌面侧栏为 **22px**，窄屏横条为 **58px**。 |
+| 跳转与高亮 | 原生 `<a href="#id">` 支持无 JS 跳转。JS 按滚动位置取 DOM 顺序中最后一个 `top ≤ 120` 的落点，更新 `aria-current` 并在窄屏自动居中。 |
 | 打印 | `@media print{.toc{display:none}}` |
 | z-index | 固定 `50`：高于 section 卡片，低于任何浮层 |
 
-**注入目录**：沿用[交付校验流程](validation.md)中的任务入口。脚本通过 `PR-TOC` 标记定位旧目录，重复运行会替换旧内容。
+沿用[交付校验流程](validation.md)的任务入口注入目录。脚本通过 `PR-TOC` 标记定位旧目录，重复运行时替换旧内容，并在 `.toc` 上写入 `data-toc-mode`。
 
-`--dry-run` 预览条目，`--h2-only` 生成三大区目录，`--remove` 移除已注入的目录。生成器在 `.toc` 上写入 `data-toc-mode`，L2 和渲染按同一模式核对链接顺序及唯一锚点。旧目录缺少模式标记时按 `full` 校验；旧三大区目录用 `--h2-only` 重新注入。
+- `--dry-run` 预览条目，`--h2-only` 生成三大区目录。默认完整模式识别到的标题少于 3 个时跳过注入，退出码为 3。
+- `--remove` 移除目录、注入的 CSS 和 JS，并清理 `sec-*` 形式的 id。为保留自定义锚点，手写 id 应使用其他前缀。
+- 静态检查、浏览器验收和放行条件见[渲染校验](validation.md#渲染校验)及[目录与锚点](validation.md#目录与锚点)。
 
 **产物形态（脚本原样输出，不要手写）**：
 
@@ -47,29 +45,13 @@
 <!-- PR-TOC:END -->
 ```
 
-**四条硬边界**：
-
-1. 独立运行时，默认模式不足 3 个标题会跳过注入（退出码 3）。正式摘要必须有目录，遇到跳过时先补齐可识别的标题。
-2. **不要让 masthead 也 sticky**。目录条已吸顶，头图再吸顶会吃掉近 300px 视口，三视口必破。
-3. **`.toc ol` 必须自带 `overflow-x:auto`**，`li{flex:0 0 auto}` + `a{white-space:nowrap}`。
-   目录一旦把文档撑出横向滚动，L2 第 18 项（三视口溢出）直接 P0 FAIL。
-4. **回滚必须干净**：`--remove` 会连同 CSS / JS / 目录条与注入的 `sec-*` 形式 id 一并剥离
-   （实测「注入 → 移除」后与原始文件逐字节一致，三次重复注入 md5 不变）。
-   因此**不要给标题手写 `sec-` 开头的 id**，会与回滚逻辑冲突。
-5. **目录必须首屏可见（P0）**：侧栏模式判据 `nav.top ≤ 40` 且 `nav.right ≤ 正文 left`（横向不压正文）；
-   横条模式判据 `nav.top + nav.height ≤ 120`。masthead 高度随视口变窄单调变高（1280→526px，420→968px），
-   任何「先看报头、滚下去才见目录」的排法在小窗口都等于**没有导航**。
-6. **高亮按阅读线判定，不用 `IntersectionObserver`**：多节同时进入判定带时回调顺序不确定，
-   实测 5 节错 4 节（滚到 3.3 却高亮 3.2）。改为 `scroll` + `requestAnimationFrame` 节流，
-   取 DOM 顺序中**最后一个 `top ≤ 120`** 的落点；无 JS 时目录仍可点，只是没有高亮。
-
 ### Step 4: Design HTML structure
 
 **页面结构规范（必须遵循，用户明确要求）**——单文件 HTML 按以下**三个**大区组织，分区之间用独立标题带分隔：
 
 1. **论文信息总览**放在首个大区。使用文献信息、关键词和关键指标卡。
 2. **核心工作概述**用独立卡片呈现一句话概括。
-3. **流程化拆解区**含五个独立子节，编号为 3.1–3.5，使用中英双语标题。
+3. **流程化拆解区**含五个按 3.1–3.5 排列的独立子节，使用中英双语标题。五个子节可置于第三大区容器内，也可作为同级卡片接在第三大区标题带之后。
    - **3.1 研究背景**可放相关原图。
    - **3.2 实验方法**可放装置图、流程图或综述的证据链汇总表。
    - **3.3 创新方法框架**放置自绘 SVG。可补充原论文的相关裁图，绘制遵循 [SVG 规则](svg-rules.md#完整性要求最常见的失败点)。
@@ -110,12 +92,6 @@
 7. Long unbreakable tokens (DOI / 长数字 / 连字符串) inside a **fixed-width grid cell**: `overflow-wrap: anywhere`
    会在此类值上断出**孤立单字符**（DOI 尾部的 `w` 单独占一行）。给该值单加一个小字号类
    `.v.long{font-size:12px; letter-spacing:-.15px;}` 让它单行容纳，比放任折行更整洁（判定用 `Range.getClientRects().length`）。
-8. **TOC（页内目录，2026-11-03 新增）**：实际样式由 `scripts/inject_toc.py` 注入，不要手写一份覆盖它：
-   - 桌面（≥961px）：`.wrap` 为 `grid-template-columns:198px minmax(0,1fr)`，目录在左列，`position:sticky; top:14px; z-index:50`，`grid-row:1/span 200`；
-   - 窄屏：`.wrap` 回落 `display:block`，目录变顶部横条、`ol` 横向滚动；
-   - 锚点用 `section[id],h2[id],h3.sub[id]{scroll-margin-top:58px}`（窄屏）与桌面 `22px`；
-   - 目录容器用 `.toc ol{display:flex;overflow-x:auto}` + `.toc li{flex:0 0 auto}` + `.toc a{white-space:nowrap}`，否则 420px 下长目录会把文档撑出横向滚动。
-   不要写成全局 `.toc{top:0}`——那会把左侧竖栏贴在视口顶端 0，且与脚本的 `top:14px` 冲突。`z-index` 固定 50，不要参与卡片层级竞争。
 
 Use cropped original figures for illustrations. No external fonts or libraries; cropped figures are referenced via relative paths (`figures/xxx.png`).
 

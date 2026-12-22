@@ -24,7 +24,7 @@ from collections import Counter
 from html import unescape
 from pathlib import Path
 
-from check_evidence import DOM, Node, classes
+from check_evidence import DOM, Node, classes, text_content
 
 CSS_START = '/* PR-TOC:START */'
 CSS_END = '/* PR-TOC:END */'
@@ -36,6 +36,8 @@ TOC_MODE_ATTR = 'data-toc-mode'
 FULL_MODE = 'full'
 COMPACT_MODE = 'h2-only'
 TOP_LEVEL_COUNT = 3
+SUBSECTION_NUMBERS = tuple(f"3.{number}" for number in range(1, 6))
+SUBSECTION_LABEL = re.compile(r"\s*(3[.．][1-5])(?![\d.．])")
 
 
 def toc_heading(tag, tokens, mode):
@@ -52,32 +54,50 @@ def inspect_toc(html, *, required=False):
     headings = []
     navs = []
 
-    def walk(node, section_id=None, links=None):
+    def walk(node, sections=(), links=None):
         tokens = classes(node)
         node_id = node.attrs.get('id')
         if node_id:
             ids[node_id] += 1
         if node.tag == 'section':
-            section_id = node_id
+            sections = (*sections, node)
         if 'toc' in tokens:
             links = []
             navs.append((node.attrs.get(TOC_MODE_ATTR, FULL_MODE), links))
         if links is None:
             if toc_heading(node.tag, tokens, FULL_MODE):
                 heading_targets = {node_id} if node_id else set()
-                if node.tag == 'h2' and section_id:
+                if node.tag == 'h2' and sections and (section_id := sections[-1].attrs.get('id')):
                     heading_targets.add(section_id)
-                headings.append((node.tag, tokens, heading_targets))
+                headings.append((node, heading_targets, sections))
         elif node.tag == 'a':
             links.append(node.attrs.get('href') or '')
         for child in node.children:
             if isinstance(child, Node):
-                walk(child, section_id, links)
+                walk(child, sections, links)
 
     walk(parser.root)
     mode, links = navs[0] if navs else (FULL_MODE, [])
-    targets = [anchors for tag, tokens, anchors in headings if toc_heading(tag, tokens, mode)]
+    targets = [anchors for node, anchors, _ in headings if toc_heading(node.tag, classes(node), mode)]
     problems = []
+    if required or navs:
+        outline = [node.tag for node, _, _ in headings]
+        if outline != ["h2"] * TOP_LEVEL_COUNT + ["h3"] * len(SUBSECTION_NUMBERS):
+            problems.append("page must have three main headings followed by five subsections under the third")
+        else:
+            subsections = headings[TOP_LEVEL_COUNT:]
+            titles = [" ".join(child if isinstance(child, str) else text_content(child)
+                               for child in node.children) for node, _, _ in subsections]
+            labels = [SUBSECTION_LABEL.match(title) for title in titles]
+            numbers = tuple(match[1].replace("．", ".") if match else "" for match in labels)
+            if numbers != SUBSECTION_NUMBERS:
+                problems.append("subsection headings must be numbered 3.1 through 3.5 in order")
+            containers = headings[TOP_LEVEL_COUNT - 1][2]
+            if containers:
+                # A standalone title band may introduce five sibling subsection cards.
+                inside = [containers[-1] in chain for _, _, chain in subsections]
+                if any(inside) and not all(inside):
+                    problems.append("subsections must consistently be inside the third main section or follow its title band")
     if not navs:
         if required or len(targets) >= TOP_LEVEL_COUNT:
             problems.append('missing .toc')
@@ -86,8 +106,6 @@ def inspect_toc(html, *, required=False):
             problems.append('expected one .toc')
         if mode not in (FULL_MODE, COMPACT_MODE):
             problems.append('unknown TOC mode: %s' % mode)
-        if mode == COMPACT_MODE and len(targets) != TOP_LEVEL_COUNT:
-            problems.append('h2-only requires exactly %d main sections' % TOP_LEVEL_COUNT)
         anchors = [href[1:] for href in links if href.startswith('#') and href != '#']
         if (not targets or len(anchors) != len(links) or len(anchors) != len(targets)
                 or any(anchor not in choices for anchor, choices in zip(anchors, targets))):

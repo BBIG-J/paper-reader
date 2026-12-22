@@ -231,7 +231,8 @@ def resolve(args, *, task_id=None, approved_python=None):
     write_log = args.write_log if args.write_log is not None else defaults.get("write_log", False)
     config = {
         "PY": python,
-        "CHROME": select_chrome(args.chrome, render_disabled, defaults.get("chrome"), saved_no_render),
+        "CHROME": select_chrome(args.chrome, render_disabled, None if args.render else defaults.get("chrome"),
+                                saved_no_render),
         "TMP": path_setting(args.temp_dir, "--temp-dir", tempfile.gettempdir(), "系统临时目录"),
         "OUTPUT_DIR": path_setting(args.output_dir, "--output-dir", workspace, "当前工作区",
                                    workspace_default=defaults.get("output_dir")),
@@ -364,19 +365,27 @@ def load_config(path):
     return payload, state_path
 
 
-def show_saved_status(payload, config_path, state_path):
+def task_mineru_observation(config_path, task_id, url):
+    state_path = mineru_state_path(config_path, task_id, url)
     if state_path is None:
-        return
-    state = payload["mineru"]
+        return {}
     observed = read_mineru_observation(state_path)
     if not observed:
-        legacy = config_path.with_name(f"{config_path.stem}.{payload['task_id']}.mineru.json")
+        legacy = config_path.with_name(f"{config_path.stem}.{task_id}.mineru.json")
         if legacy.is_file():
             old = json.loads(legacy.read_text(encoding="utf-8"))
-            if old.get("url") == state["url"]:
+            if old.get("url") == url:
                 observed = {key: old[key] for key in ("probe", "reachable", "error") if key in old}
                 if old.get("uploaded") or old.get("upload") == "confirmed":
                     observed["upload"] = "unverified"
+    return observed
+
+
+def show_saved_status(payload, config_path):
+    state = payload["mineru"]
+    if not state["url"]:
+        return
+    observed = task_mineru_observation(config_path, payload["task_id"], state["url"])
     state.update(observed)
     payload["status"]["parser_available"] = state["probe"] == "passed"
     retry = payload.get("mineru_retry")
@@ -466,6 +475,14 @@ def browser_review(config_path, first, *, open_browser, edit_defaults=False):
             plan["review"] = first["review"]
         return plan
 
+    def failed_attempt(plan):
+        state = plan["mineru"]
+        if recovery and state["requested"]:
+            observed = task_mineru_observation(config_path, first["task_id"], state["url"])
+            if observed.get("probe") == "failed":
+                return {"url": state["url"], "attempt_id": observed.get("attempt_id")}
+        return None
+
     def preview(fields):
         action = "save" if edit_defaults else fields.get("workspace", "")
         if action not in ("", "use", "modify", "save"):
@@ -489,7 +506,7 @@ def browser_review(config_path, first, *, open_browser, edit_defaults=False):
                 if render == "custom" and not options["chrome"]:
                     raise ValueError("请填写浏览器路径")
                 edit_keys.add("no_render")
-                if render == "custom":
+                if render != "off":
                     edit_keys.add("chrome")
             log = fields.get("log", "")
             if log not in ("", "on", "off"):
@@ -531,7 +548,10 @@ def browser_review(config_path, first, *, open_browser, edit_defaults=False):
             return plan, None
         if not edit_defaults and scope is None and choice != "local" and plan["mineru"]["review_required"]:
             return plan, None
-        return plan, (action, scope, choice == "local", edit_keys)
+        retry = failed_attempt(plan)
+        if retry:
+            plan["mineru"]["previous_probe_failed"] = True
+        return plan, (action, scope, choice == "local", edit_keys, retry)
 
     def confirm_python(plan, fields):
         nonlocal approved_python
@@ -546,7 +566,7 @@ def browser_review(config_path, first, *, open_browser, edit_defaults=False):
         return refresh(plan["preview_options"])
 
     def finish(plan, choices):
-        action, scope, local_only, edit_keys = choices
+        action, scope, local_only, edit_keys, retry = choices
         storage_available = plan["session_storage"]["status"] == "ready"
         lock = lock_mineru_settings(workspace, key, revisions) if storage_available else nullcontext()
         with lock:
@@ -557,7 +577,10 @@ def browser_review(config_path, first, *, open_browser, edit_defaults=False):
                 raise StaleReviewError("工作区设置已被更新，请重新发起核对")
             if pdf and pdf_binding(pdf["pdf"]) != pdf:
                 raise StaleReviewError("任务 PDF 已变化，请重新预检")
+            if failed_attempt(plan) != retry:
+                raise ValueError("所选 MinerU 接口的探活状态已变化，请刷新预览后再次确认")
             saved = deepcopy(plan)
+            saved["mineru"].pop("previous_probe_failed", None)
             paths = saved["placeholders"]
             require_workspace_python_approval(saved, approved_python=approved_python)
             records = {}
@@ -569,7 +592,8 @@ def browser_review(config_path, first, *, open_browser, edit_defaults=False):
                     mineru_updates["mineru_url"] = saved["mineru"]["url"]
             preferences = mineru_defaults({**opening_workspace["defaults"], **(mineru_updates or {})})
             if edit_defaults:
-                values = {"python": paths["PY"], "chrome": paths["CHROME"], "no_render": saved["render_disabled"],
+                chrome = None if saved["preview_options"]["render"] else paths["CHROME"]
+                values = {"python": paths["PY"], "chrome": chrome, "no_render": saved["render_disabled"],
                           "output_dir": paths["OUTPUT_DIR"], "memory_dir": paths["MEMORY_DIR"],
                           "write_log": saved["write_log"]}
                 updates = {field: values[field] for field in edit_keys}
@@ -585,9 +609,8 @@ def browser_review(config_path, first, *, open_browser, edit_defaults=False):
                 saved["mineru_revisions"] = [preferences, saved["mineru"]["policy"]["revision"]]
             elif local_only:
                 saved["mineru"].update(review_required=False, local_only=True)
-            if recovery and saved["mineru"]["enabled"] and saved["mineru"]["url"] == first["mineru"]["url"]:
-                saved["mineru_retry"] = {"url": first["mineru"]["url"],
-                                         "attempt_id": first["mineru"].get("attempt_id")}
+            if retry and saved["mineru"]["enabled"]:
+                saved["mineru_retry"] = retry
             saved.pop("edit_workspace_defaults", None)
             records[config_path] = saved
             records[marker] = {"status": "confirmed", "reason": ""}
@@ -754,12 +777,12 @@ def main(argv=None):
                 if marker_is_pending(marker):
                     raise ValueError("此前的表单未完成或已终止，请使用新的任务配置文件")
             if args.review_form or args.edit_workspace_defaults:
-                show_saved_status(payload, args.use_config.resolve(), state_path)
+                show_saved_status(payload, args.use_config.resolve())
                 browser_review(args.use_config.resolve(), payload, open_browser=not args.form_no_open,
                                edit_defaults=args.edit_workspace_defaults)
                 payload, state_path = load_config(args.use_config)
             if args.run:
-                show_saved_status(payload, args.use_config.resolve(), state_path)
+                show_saved_status(payload, args.use_config.resolve())
                 return run_config(payload, state_path, args.run)
             if args.approve_python:
                 raise ValueError("请在本地浏览器表单确认工作区默认 Python")
@@ -768,7 +791,7 @@ def main(argv=None):
                     raise ValueError("请在 --review-form 的本地浏览器表单完成工作区核对")
                 save_workspace_review(payload, args.review)
                 write_json(args.use_config, payload)
-            show_saved_status(payload, args.use_config.resolve(), state_path)
+            show_saved_status(payload, args.use_config.resolve())
             if args.summary:
                 require_execution_config(payload)
                 if payload["mineru"]["enabled"]:
@@ -808,8 +831,7 @@ def main(argv=None):
                 write_json(args.save_config, payload)
                 if previous:
                     config_path = args.save_config.resolve()
-                    state_path = mineru_state_path(config_path, payload["task_id"], payload["mineru"]["url"])
-                    show_saved_status(payload, config_path, state_path)
+                    show_saved_status(payload, config_path)
         show(payload, args)
         return 0 if payload["status"]["required_ok"] else 1
     except (OSError, ValueError, KeyError) as exc:

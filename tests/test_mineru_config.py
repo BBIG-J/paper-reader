@@ -705,6 +705,106 @@ class MineruReceiptTests(unittest.TestCase):
             self.check_config("--use-config", config, "--run", "extract_pdf_text_fitz.py", pdf)
         self.assertNotIn(ENV_KEY, launch.call_args.kwargs["env"])
 
+    def test_switch_back_acknowledges_only_the_previewed_failure_for_that_endpoint(self):
+        config = self.root / "task.json"
+        pdf = self.root / "paper.pdf"
+        pdf.write_bytes(b"%PDF-synthetic")
+        other_url = "http://second.example:8000"
+        self.check_config("--save-config", config, "--pdf", pdf)
+        self.form_config(config)
+        _, first_status = check_env.load_config(config)
+        first_status.parent.mkdir()
+        check_env.write_json(first_status, {"probe": "failed", "attempt_id": "first-a"})
+        self.form_config(config, action="", endpoint=other_url)
+        _, other_status = check_env.load_config(config)
+        other_status.parent.mkdir()
+        check_env.write_json(other_status, {"probe": "failed", "attempt_id": "first-b"})
+
+        def switch_back(review, marker, **_):
+            review.opened()
+            fields = {"mineru": "on", "endpoint": self.url, "scope": "session"}
+            old = review.submit("preview", fields)
+            self.assertTrue(old["plan"]["mineru"]["previous_probe_failed"])
+            check_env.write_json(first_status, {"probe": "failed", "attempt_id": "next-a"})
+            with self.assertRaisesRegex(ValueError, "探活状态已变化"):
+                review.submit("confirm", {"preview": old["preview"]})
+            latest = review.submit("preview", fields)
+            review.submit("confirm", {"preview": latest["preview"]})
+
+        with mock.patch.object(check_env, "serve_review", side_effect=switch_back):
+            confirmed = self.check_config("--use-config", config, "--review-form")
+        self.assertEqual(confirmed["mineru_retry"], {"url": self.url, "attempt_id": "next-a"})
+        self.assertTrue(confirmed["mineru"]["retry_pending"])
+        with mock.patch.object(check_env.subprocess, "run",
+                               return_value=mock.Mock(returncode=0)) as launch:
+            self.check_config("--use-config", config, "--run", "mineru_parse.py", pdf)
+        self.assertEqual(launch.call_args.kwargs["env"][ENV_KEY], self.url)
+        check_env.write_json(first_status, {"probe": "failed", "attempt_id": "new-failure"})
+        self.assertTrue(self.check_config("--use-config", config)["mineru"]["reconfigure_required"])
+
+    def test_automatic_render_selection_ignores_and_can_clear_pinned_browser(self):
+        profile = self.root / ".paper-reader" / "workspace.json"
+        profile.parent.mkdir()
+        chosen = self.root / "pinned.exe"
+        discovered = self.root / "discovered.exe"
+        newer = self.root / "newer.exe"
+        for browser in (chosen, discovered, newer):
+            browser.touch()
+        check_env.write_json(profile, {"schema": 1, "accepted": {},
+                                      "defaults": {"chrome": str(chosen), "no_render": True}})
+        editor = self.root / "editor.json"
+
+        def submit(review, marker, **_):
+            review.opened()
+            proposal = review.submit("preview", {"render": "auto"})
+            planned = proposal["plan"]
+            self.assertEqual(planned["placeholders"]["CHROME"], str(discovered))
+            self.assertEqual(planned["config"]["CHROME"]["source"], "test discovery")
+            self.assertFalse(planned["render_disabled"])
+            self.assertEqual(json.loads(profile.read_bytes())["defaults"]["chrome"], str(chosen))
+            review.submit("confirm", {"preview": proposal["preview"]})
+
+        with (mock.patch.dict(os.environ, {"CHROME_PATH": ""}),
+              mock.patch.object(check_env, "discover_chromium",
+                                return_value=(str(discovered), "test discovery")) as discover):
+            once = self.check_config("--save-config", self.root / "once.json", "--render")
+            self.assertEqual(once["placeholders"]["CHROME"], str(discovered))
+            self.assertEqual(json.loads(profile.read_bytes())["defaults"]["chrome"], str(chosen))
+            self.check_config("--save-config", editor)
+            with mock.patch.object(check_env, "serve_review", side_effect=submit):
+                self.check_config("--use-config", editor, "--edit-workspace-defaults")
+            self.assertEqual(json.loads(profile.read_bytes())["defaults"], {"chrome": None, "no_render": False})
+            discover.return_value = (str(newer), "test discovery")
+            later = self.check_config("--save-config", self.root / "next.json")
+            self.assertEqual(later["placeholders"]["CHROME"], str(newer))
+            self.assertFalse(later["render_disabled"])
+
+    def test_automatic_selection_can_be_saved_from_the_paper_form(self):
+        profile = self.root / ".paper-reader" / "workspace.json"
+        profile.parent.mkdir()
+        pinned = self.root / "pinned.exe"
+        auto = self.root / "automatic.exe"
+        pinned.touch()
+        auto.touch()
+        check_env.write_json(profile, {"schema": 1, "accepted": {}, "defaults": {"chrome": str(pinned)}})
+        config = self.root / "task.json"
+        pdf = self.root / "paper.pdf"
+        pdf.write_bytes(b"%PDF-synthetic")
+
+        def submit(review, marker, **_):
+            review.opened()
+            fields = {"workspace": "save", "render": "auto", "mineru": "off", "scope": "session"}
+            proposal = review.submit("preview", fields)
+            self.assertEqual(proposal["plan"]["placeholders"]["CHROME"], str(auto))
+            review.submit("confirm", {"preview": proposal["preview"]})
+
+        with (mock.patch.dict(os.environ, {"CHROME_PATH": ""}),
+              mock.patch.object(check_env, "discover_chromium", return_value=(str(auto), "test discovery")),
+              mock.patch.object(check_env, "serve_review", side_effect=submit)):
+            self.check_config("--save-config", config, "--pdf", pdf)
+            self.check_config("--use-config", config, "--review-form")
+        self.assertIsNone(json.loads(profile.read_bytes())["defaults"]["chrome"])
+
     def test_render_runner_enforces_confirmed_browser_and_setting(self):
         browser = self.root / "chosen-browser.exe"
         browser.touch()

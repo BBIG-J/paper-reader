@@ -180,7 +180,7 @@ def _verify_viewport(page, url, width, height, playwright_error):
     _wait_scroll_stable(page)
 
     snapshot = page.evaluate(SNAPSHOT_JS)
-    toc_mode, heading_count, link_count, problems = inspect_toc(page.content())
+    toc_mode, heading_count, link_count, problems = inspect_toc(page.content(), required=True)
     snapshot.update(tocMode=toc_mode, tocHeadings=heading_count, tocLinks=link_count)
     anchors = []
     if snapshot["tocExists"]:

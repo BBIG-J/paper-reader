@@ -37,7 +37,9 @@ def summary_rows(payload):
         address = "候选接口 " + address
     scope = {"session": "当前会话", "task": "本次任务"}.get(mineru.get("policy", {}).get("scope"))
     probe = {"not_run": "未探活", "passed": "探活通过", "failed": "探活失败"}[mineru["probe"]]
-    if mineru.get("local_only") and mineru["probe"] != "not_run":
+    if mineru.get("previous_probe_failed"):
+        probe = "上一次探活失败，确认后可重新探活"
+    elif (mineru.get("local_only") or mineru.get("retry_pending")) and mineru["probe"] != "not_run":
         probe = "上一次" + probe
     decision = mineru.get("decision_source", "暂无范围确认")
     if mineru.get("local_only"):

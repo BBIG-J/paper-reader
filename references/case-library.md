@@ -10,9 +10,9 @@
 | 主题 | 在案例库中搜这些锚点 |
 |---|---|
 | SVG 计数 / 越界 / 压盖 | `统计 rect rx=9`、`path 坐标解析`、`期望值必须按生成逻辑重算`、`图例末尾的 end-anchored` |
-| 流程被降级成列表 | `SVG 之后不含 <ol>`、`contrib` / `limit` |
+| 流程被降级成列表 | [解释列表与流程步骤](svg-rules.md#解释列表与流程步骤) |
 | 关键词回溯与假 FAIL | `连字符断行`、`HTML 转义还原`、`图内信息`、`实际呈现形态`、`术语校验词必须先在抽取全文里 search` |
-| 溢出 / 破版 / 渲染 | `table-wrap`、`伪元素假溢出`、`cite-plain`、`grid-column: span 2`、`Chromium 对超长元素` |
+| 溢出 / 破版 / 渲染 | `table-wrap`、`伪元素假溢出`、`cite-plain`、`grid-column: span 2`、长截图拼接 |
 | 长页面写入 / 文件操作 | `分段写入`、`67900 字符`、`assemble`、`同步盘`、`shell PATH` |
 | 版式与裁切（按刊） | `RSC 双栏`、`Scheme 1`、`eTransportation`、`Energy Storage Materials`、`J. Energy Chem.`、`Applied Energy`、`Nature 系列版式`、`显式定框` |
 | 数值与口径 | `两套统计口径`、`原文自相矛盾`、`越优方向`、`摘要的相对提升百分比` |
@@ -21,11 +21,7 @@
 
 - 统计 `rect rx=9`（步骤）、`circle r=14`（编号）、`polygon`（菱形，**记得 +1 图例里的菱形图标**）、
   `rect rx=8`（分支卡，每张卡 2 个 rect）、`rect rx=23`（起止），与期望值比对；箭头 `marker-end` 数 = 主干连线 + 回路 + 图例 2 条
-- 检查 SVG 之后不含 `<ol>` / `<li>`（防止流程被降级成列表）。
-  **注意窗口别开太大**：3.3 节常配两张「为什么这样选型 / 为什么引入 XX」的解释卡
-  （`two-col` 里的 `contrib` / `limit`，内部合法使用 `<ol>`），若落在 1200–1500 字符窗口内会**假 FAIL**。
-  判定时先打印首个 `<ol>` 的 offset 与其前 200 字符，确认父容器是解释卡还是"步骤列表"；
-  属于 `class` 含 `contrib` / `limit` 的容器即视为通过。
+- 3.3 节的「为什么这样选型」解释卡曾被旧版固定字符窗口误判为流程步骤。复核时按[方法列表判据](svg-rules.md#解释列表与流程步骤)检查报告标出的列表。
 - HTML 标签平衡校验时，SVG 的 `path/circle/rect/line/polygon/polyline/use/stop/image` 等必须进 void 集合，否则误报未闭合
 - **path 坐标解析必须按命令语义取值**：`H` 只取 x 比 VW，`V` 只取 y 比 VH，`M`/`L` 的坐标是**成对 (x, y)** 要交替比对。
   把所有数字统一按 x 比 VW 会把 `M290 1680` 里的 y=1680 误判成越界 —— 这是最容易出现的假 FAIL
@@ -249,9 +245,7 @@
   实测把 Table 1 的「放电截止电压 2.7/2.5/2.2/2.5 V」误读成「电池容量 2.7/2.5/2.2/2.5 Ah」，
   并据此写出"差异只在容量"的错误解读，切图后才纠正（真实情况是容量全是 2 Ah，差异在放电截止电压=DoD）。
   表格类结论一律以渲染图为唯一依据。
-- **Chromium 对超长元素的截图有上限（约 16384px）**：页面 31.5k、单节 25.4k 时 `element.screenshot()`
-  会拼接错乱（同一段内容重复出现），据此判断"内容重复"会误判。**长页面校验用「scrollTo + 视口截图」**，
-  或先用 `getBoundingClientRect().top` 打印各锚点纵坐标确认单调性。
+- 31.5k px 高的页面中，25.4k px 高的单节经 `element.screenshot()` 后曾出现重复画面。排查见[假 FAIL 判据第 17 条](validation.md#假-fail-判据总表跨步骤通用)。也可用 `getBoundingClientRect().top` 核对各锚点纵坐标是否依次递增。
 
 ### 裁切与写作经验（跨脚本，不属于任何单个脚本）
 

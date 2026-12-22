@@ -299,6 +299,7 @@ def calculation_result(evidence, source_numbers):
     if not isinstance(inputs, list) or not inputs:
         raise ValueError("inputs must be a non-empty list")
     values = []
+    input_units = set()
     for index, item in enumerate(inputs, 1):
         if not isinstance(item, dict) or type(item.get("evidence")) is not int:
             raise ValueError("input %d needs a 1-based evidence index" % index)
@@ -306,11 +307,24 @@ def calculation_result(evidence, source_numbers):
         if token not in source_numbers.get(item["evidence"], ()):
             raise ValueError("input %d is absent from the referenced text/figure/table evidence" % index)
         values.append(value)
+        input_units.add(token.endswith("%"))
+    if len(input_units) != 1:
+        raise ValueError("percent and non-percent inputs must use the same scale before calculation")
+    percent_inputs = True in input_units
     operation = evidence.get("operation")
     expected = calculate(operation, values)
     token, actual = calculation_number(evidence.get("result"))
-    if operation in ("percentage", "percent_change") and not token.endswith("%"):
-        raise ValueError("percentage results must end in %")
+    unit = norm_text(evidence["unit"]).casefold()
+    percent_unit = unit in {"%", "percent", "percentage", "百分比", "百分数"}
+    point_unit = unit in {"pp", "p.p.", "percentage point", "percentage points", "百分点", "个百分点"}
+    percent_result = operation in ("percentage", "percent_change") or (
+        percent_inputs and operation in ("sum", "mean"))
+    if percent_result and (not token.endswith("%") or not percent_unit):
+        raise ValueError("percentage results require a % suffix and a percent unit")
+    if not percent_result and (token.endswith("%") or percent_unit):
+        raise ValueError("this operation does not produce a result with a percent unit or % suffix")
+    if operation == "difference" and percent_inputs and not point_unit:
+        raise ValueError("the difference between percentages must use percentage points")
     places = evidence.get("places")
     if places is not None:
         if type(places) is not int or not 0 <= places <= 12:

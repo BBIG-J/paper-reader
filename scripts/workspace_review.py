@@ -213,8 +213,9 @@ def accept_review(payload, action, *, updates=None, mineru_updates=None, write=w
         mineru = payload["mineru"]
         saved_url = (mineru["url"] if not payload.get("pdf_input") and mineru["source"] == "--mineru-url"
                      else data["defaults"].get("mineru_url"))
+        chrome = None if payload.get("preview_options", {}).get("render") else paths["CHROME"]
         data["defaults"].update({
-            "python": paths["PY"], "chrome": paths["CHROME"], "no_render": payload["render_disabled"],
+            "python": paths["PY"], "chrome": chrome, "no_render": payload["render_disabled"],
             "output_dir": paths["OUTPUT_DIR"], "memory_dir": paths["MEMORY_DIR"], "write_log": payload["write_log"],
             "mineru_url": saved_url,
         })

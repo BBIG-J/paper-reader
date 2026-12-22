@@ -14,12 +14,11 @@
 4. 核对 `table-wrap`、至少一个 `@media` 断点、图号 chip 与图表解读，以及 3.4 是否先图/表、后结论。
 5. 检查任务配置的 `required_ok`，再用预检选定的解释器和同一配置依次运行：
    ```text
-   <选定的 Python> <check_env.py> --use-config <配置文件> [--session-id <会话 ID>] --run check_evidence.py <html> <paper_text.txt> <evidence.json>
    <选定的 Python> <check_env.py> --use-config <配置文件> [--session-id <会话 ID>] --run check_l2.py <html> <paper_text.txt>
    <选定的 Python> <check_env.py> --use-config <配置文件> [--session-id <会话 ID>] --run verify_svg.py <html> --steps <原文环节数>
    ```
    独立按原文逐项核对方法环节，再传入 SVG 的 `--steps`。需核实页面中的解释列表没有代替任何原文方法步骤，按 [SVG 规则](svg-rules.md#生成器--自检流程)完成对照。L2 与 SVG 专项共用结构、列表和坐标判据，任一必需校验失败时暂停交付。
-   `evidence.json` 与 HTML 同目录，L2 默认自动读取。证据检查失败时暂停交付，按[证据失败处理](evidence.md#命令与失败处理)复核并重跑。交付前核对图片文件和 HTML 闭合。
+   L2 从 HTML 同目录读取 `evidence.json`，在第 12、23 项报告同一次全量证据校验的结果。证据失败时暂停交付，按[证据失败处理](evidence.md#命令与失败处理)复核并重跑 L2。交付前核对图片文件和 HTML 闭合。
 6. 按下面的条件执行渲染校验，并在交付时汇报各项实际结果。
 
 ### 渲染校验
@@ -38,13 +37,13 @@
 
 命令参数或任务核对错误也可能返回 2，按错误提示处理。确需更改渲染配置时，按[预检与配置来源](host-adapters.md#预检与配置来源)处理。
 
-脚本检查页级和元素级横向溢出、破图、目录首屏可见性及锚点遮挡。常用排查项：
+静态 L2 的第 17、18、22 项显示 `REND`，分别由浏览器检查破图、三视口溢出和锚点遮挡。浏览器也检查目录首屏可见性。常用排查项：
 
-   - 页级判定：`document.documentElement.scrollWidth === clientWidth`；元素级再遍历 `body *` 找越界。
+   - 页级判定：`document.documentElement.scrollWidth - clientWidth > 1` 时报告横向溢出。元素级检查容许 2px 像素差。
    - **溢出过滤必须向上遍历祖先链**：`.table-wrap{overflow-x:auto}` + `table{min-width:520px}` 是
      **有意的**横向滚动设计，只看元素自身 class 会把表内上百个元素误报为越界。用
      `for (let p = el; p && p !== document.body; p = p.parentElement)` 判 `table-wrap` / `svg-wrap` / `toc ol`。
-   - 破图：`Array.from(document.images).filter(im => !im.complete || im.naturalWidth === 0)`（`HTMLCollection` 无 `.forEach`）。
+   - 破图：先滚动触发延迟加载，再用 `Array.from(document.images).filter(im => !im.complete || im.naturalWidth === 0)` 检查。
    - 响应式校验顺带量 SVG：宽高比应恒定（实测 900×1616 / 692×1243 / 356×639，比值恒 1.796）。
    - **`overflow-wrap:anywhere` 会把长 token 断出孤立单字符**：DOI `10.1038/s41467-023-38458-w`
      在 151px 的 meta 单元格里断成 `…38458-` + `w`。给该类值单加 `.v.long{font-size:12px; letter-spacing:-.15px}`
@@ -58,10 +57,11 @@
      加 `.meta-cell.wide{grid-column:span 2;}` 后单行容纳。**务必在 ≤360px 断点回落
      `grid-column:auto`**，否则极窄屏下 grid 塌成单列时 span 2 会造出隐式列而横向溢出。
      同类问题（中文标签词组被拆成半截，如「特征/迁移」）用同一招解决。
-**目录与锚点**：`verify_render.py` 会逐条验证 `.toc a` 的 `href` 目标存在，并实际点击每个条目，等 `scrollY` 连续 3 次不变后按形态判定：
-   - 桌面侧栏（`nav.right <= 正文 left`）：目标横向不压正文，标题用 `scroll-margin-top:22px`；
-   - 窄屏横条：目标顶部 `>= 吸顶条底部`，标题用 `scroll-margin-top:58px`。
-   L2 检查源 HTML，渲染检查实际 DOM。两者按[页面导航](page-structure.md#页面导航)约定的模式核对同一组标题、链接顺序与唯一锚点。
+
+#### 目录与锚点
+
+- **静态检查**。L2 第 21 项检验源 HTML 中的完整正文结构和唯一目录，按[页面导航](page-structure.md#页面导航)的模式核对标题、链接顺序和唯一锚点。缺少模式标记的旧目录按 `full` 检查。若需要三大区目录，用 `--h2-only` 重新注入。
+- **浏览器检查**。`verify_render.py` 在实际 DOM 重做结构检查。首屏可见要求侧栏顶部距视口顶部不超过 40px，横条底部距视口顶部不超过 120px。依次点击各条目，等 `scrollY` 连续 3 次不变后检查遮挡。侧栏右边缘不得越过目标左边缘，横条底部不得越过目标上边缘，比较容许 1px 像素差。
 
 ### 交付与日志
 
@@ -92,7 +92,7 @@
 | 14 | 裁切报 TRUNCATED（默认框窄） | 默认 `[46,548]` 对部分版式偏窄 | 内容右边界落在 548–565 之间 | 开 `--auto-x`，或显式 `--x0 36 --x1 564` |
 | 15 | 元素级溢出 | 装饰伪元素（`::after` 负偏移）或 `table-wrap` 被误标 | 文档级 `scrollWidth === clientWidth` 已成立 | 向上查祖先链 + 读 `getComputedStyle().overflowX` |
 | 16 | 单元格断出孤立单字符 | `overflow-wrap:anywhere` 在固定宽格子里硬断 | `Range.getClientRects().length > 1` | `.v.long{}` 缩字号，或 `grid-column:span 2`（≤360px 断点须回落 `auto`） |
-| 17 | 「内容重复」 | Chromium 单元素截图上限约 16384px，超长元素拼接错乱 | 用 `scrollTo` + 视口截图复查同一段，内容只出现一次 | 判为截图伪影，**不要删内容** |
+| 17 | 超长元素或全页截图出现重复内容 | Chromium 对约 16384px 以上的长图可能拼接错乱，甚至把顶部内容回填到底部 | 单元素截图用 `scrollTo` 或 `scrollIntoView` 定位同一段，再用视口截图复查。全页截图先查 DOM 计数（如 `document.querySelectorAll('.masthead').length`），再滚动到疑似重复位置或页底截图核实 | DOM 与视口都确认内容只出现一次时，判为截图伪影并保留内容。需要长图可按约 14000px 分段截图再拼接 |
 | 18 | 校验脚本报「节点数与原文环节数不符」 | 脚本内置了**另一篇论文**的期望值或节点表 | 打印出来的节点标题与本文毫不相干（出现别篇的 N/P 比、ARC 测试、别的电池型号） | 期望值必须自解析；用 `--steps N` 显式传本篇环节数。**发现脚本里有他篇内容，先修脚本再判页面** |
 | 19 | 「先图后结论」每张图都 FAIL | 旧判据只识别一种结论写法 | 对照[结论容器规则](evidence.md#页面标记)检查标记 | 见 L2 第 15 项 |
 | 20 | 图号 chip 报「重复编号」 | 把表格的 `fig-label t` 与图的 `fig-label` 混在一起计数 | 重复项恰好是 Table 1–4 对应的 1–4 | 按 class 含 `t` 分组，图的期望值不含表格 |
@@ -100,15 +100,14 @@
 | 22 | 矢量表格读数未在正文命中 | PDF 表格由矢量轮廓或图像构成 | 对照表格裁图逐格核对 | 按 [图表证据规则](evidence.md#数字覆盖口径)登记 |
 | 23 | 计算结果未在原文命中 | 作者只报告输入数据 | 核对输入、样本、公式和单位 | 见 [计算证据](evidence.md#计算证据) |
 | 24 | 数字改写后无法核对 | 直接把论文报告的 `1.731` 写成 `1.73` | 比对页面与原始证据 | 恢复作者报告精度。计算值按 [计算证据](evidence.md#计算证据)记录舍入 |
-| 25 | 全页截图看起来「整页重复了一遍」 | Chromium 全页截图在超过约 **16384 px**（GPU 最大纹理边长）时拼接失败，超出部分被顶部内容回填，看起来像页面被复制 | `grep -c 'class="masthead"'` 结果是 **1**，但 fullPage 截图里出现两次报头 | **不要用 fullPage 截图判断结构重复**：先查 DOM 计数，再用 `element.scrollTop`/`scrollIntoView` + 视口截图核实底部；需要长图时按 14000 px 分段截再拼 |
 | 26 | 三视口报出几十到几百个「元素越界」 | 越界元素全在 `.table-wrap` / `.svg-wrap` 里——这两个容器是**刻意做的横向滚动器**（`overflow-x:auto`），子元素超出视口是设计行为 | ① 报错元素祖先链含 `.table-wrap` 或 `.svg-wrap`；② 文档级 `document.documentElement.scrollWidth === window.innerWidth` 已成立 | 越界判定先 `el.closest('.table-wrap,.svg-wrap')` 过滤，再看真实越界数；**表格/流程图需横向滚动本身不算缺陷** |
 | 27 | 裁出来的「Fig. N」里全是英文正文 | 旧裁图脚本的页码参数是 **0-based**，按 1-based 传参会整体错位一页（第 29 篇 Fig.1 被裁成 page 3 的正文 + Table 1/2） | 裁完先读取裁切图：看到的若是正文/表格而非图，立刻怀疑页码偏移 | 页码统一 1-based 且**每张裁完必须目视**；定位用 `get_text('blocks')` 找 `Fig. N.` 题注 bbox，取题注上方整块为图区，别凭记忆填坐标 |
 | 28 | 「目录条目链接失效」 | 旧脚本只认标题本身的锚点 | 目标是对应大区标题所在的 `<section id>` | 接受[页面导航](page-structure.md#页面导航)约定的 section 锚点，并核对顺序与唯一性 |
 | 29 | 三视口「元素越界」多出几条，且都在目录里 | `.toc ol` 是**刻意做的横向滚动器**（`overflow-x:auto`），条目 `flex:0 0 auto` 必然超出容器 | 报错元素祖先链含 `.toc ol` | 越界过滤清单从 `.table-wrap,.svg-wrap` 扩到 `.table-wrap,.svg-wrap,.toc ol`（第 26 条的延伸） |
 | 30 | 目录条目是空白/只有编号 | `<h2 class="sec-title">` 的内容全在 `<span class="num">` 与 `<small>` 里，剥标签后为空 | 该 `<li>` 的 `title` 为空、`a.textContent` 只剩 `1` | 条目文本为空时回退：取 `title`，再空则用「第 N 节」；**注入后必须打印条目清单人工过一眼** |
 | 31 | 解释卡列表与流程列表混在一起 | 旧版只读首个列表或按附近类名放行 | 查看共享检查报告的列表序号与所在小节 | 每个违规列表单独修复，见 L2 第 7 项 |
-| 32 | 吸顶测试 `stickyTop=65`（768）/`212`（420），1280 却是 0 | 测试写死滚 800px，而目录的真实文档位置更靠下（旧版注入在 masthead 之后时必现；masthead 在窄屏被撑到 818–968px） | 打印 `nav.getBoundingClientRect().top + scrollY` 与当前 `scrollY` 比大小 | 滚到 `navDocY + 900` 再测，**不要写死像素值**；并顺手确认目录不在 masthead 之后（硬边界 5） |
-| 33 | 点目录条目后 `top` 仍是一万多，像没生效 | 上一步 `scrollTo(0,0)` 的 smooth 动画还没停，紧接着 `a.click()` 被这次滚动吞掉 | 打印点击前后的 `scrollY`；若点击后 `scrollY` 基本没变即为被吞 | **每次 `scrollTo` 后都要等 `scrollY` 连续 3 次不变再点**（第 26 条的因果链上游） |
+| 32 | 吸顶测试 `stickyTop=65`（768）/`212`（420），1280 却是 0 | 测试写死滚 800px，而目录的真实文档位置更靠下（旧版注入在 masthead 之后时必现；masthead 在窄屏被撑到 818–968px） | 打印 `nav.getBoundingClientRect().top + scrollY` 与当前 `scrollY` 比大小 | 滚到 `navDocY + 900` 再测，按[页面导航](page-structure.md#页面导航)核对目录的 DOM 位置 |
+| 33 | 点目录条目后 `top` 仍是一万多，像没生效 | 上一步 `scrollTo(0,0)` 的 smooth 动画还没停，紧接着 `a.click()` 被这次滚动吞掉 | 打印点击前后的 `scrollY`；若点击后 `scrollY` 基本没变即为被吞 | 每次 `scrollTo` 后等 `scrollY` 连续 3 次不变再点，见[目录与锚点](#目录与锚点) |
 | 34 | 标签平衡报「多余 `</body>`」+ 未闭合 `<script>` / `<targets>` | JS 里的 `i<targets.length` 被朴素标签正则当成 `<targets>` 开标签；浏览器把 `<script>` 内容当原始文本，本来就不该参与标签配平 | 报错标签名是 JS 变量名（不是 HTML 标签） | 配平前先 `re.sub(r'(<script\b[^>]*>).*?(</script>)', r'\1\2', h, flags=re.S)`，`<style>` 同理；或把 JS 里的 `<` 写成 `&lt;` 之外的形式 |
 | 35 | 证据台账报一堆 `77` / `4C` 之类生成数字未命中 | 图例或 SVG 的自动统计（节点数/步骤数/回路数）不在论文里 | 该数字只出现在生成器输出的图例摘要或步骤编号 | 给生成器生成的非论文统计文本加 `data-evidence-ignore="true"`；论文数据不能用这个属性豁免 |
 
@@ -134,7 +133,7 @@
 | 4 | `rect rx=8`（分支卡） | = 分支卡数 **×2**（外框 + 标题条）；无卡时 = 0 | 漏乘 2 | 恒乘 2 |
 | 5 | `rect rx=23`（起止胶囊） | = 2（start + end） | — | 固定 2 |
 | 6 | `marker-end`（箭头） | 扣除实际图例箭头后，流程箭头至少达到主干所需。生成器的主干箭头数 = 序列节点数 − 1 − `levels` 组数 + 分支卡总数 | 将图例数固定为 2，或把每张卡都算成序列节点 | 每个 `levels` 组计 1 个序列节点。回路和手工分支的起止与条件仍须逐条核对原文 |
-| 7 | 方法步骤列表 | 与 SVG 专项共用 [方法列表判据](svg-rules.md#解释列表与流程步骤)。逐项检查方法小节及图后列表 | 首个合法列表掩盖后续列表，或相邻卡片的类名误作当前列表祖先 | 保留有对应说明的解释列表。用列表代替原文步骤或无法确认用途时暂停交付 |
+| 7 | 方法步骤列表 | 与 SVG 专项共用[方法列表判据](svg-rules.md#解释列表与流程步骤) | 见假 FAIL 第 1、31 条 | 按两条校验入口报告的列表位置复核 |
 | 8 | 方法 SVG 及根 `viewBox` | 恰好一个 `.svg-figure`，从该元素读取四个数值且宽、高为正 | 把 `<marker>` 的内部画布计入 | 根画布可用小数和非零原点 |
 | 9 | HTML 标签平衡 | void 集合须含 `path/circle/rect/line/polygon/polyline/use/stop/image` | SVG 标签未入 void 集合 → 误报未闭合 | 补全 void 集合 |
 | 10 | SVG 坐标越界 | 共用根画布、基本图形及路径顶点的坐标检查。`H` 对 x、`V` 对 y、`M`/`L` 成对核对，支持逗号和相对命令 | 把 marker 定义内的局部坐标当成页面坐标 | 用报错图形定位越界点 |
@@ -144,10 +143,10 @@
 | 14 | 中文长 token 溢出 | 只统计拉丁串 `[A-Za-z0-9][A-Za-z0-9./:_\-@+%,()\[\]]*`，阈值 60 | `re.findall(r'\S+')` 把整句中文当一个 token | 换拉丁字符集正则 |
 | 15 | 「先图/表、后结论」 | 在同一 `<figure>` 中核对 `.figure-img` 在[结论容器](evidence.md#页面标记)之前 | 固定长度窗口或只识别一种结论类名 | 以块边界和实际元素顺序为准，结论标记由第 23 项检查 |
 | 16 | `@media` 断点数 | ≥ 1（skill 要求），按**本页真实断点**设 | 照抄别篇写 `>= 3` | 数本页实际断点 |
-| 17 | 破图检测 | `Array.from(document.images).filter(im => !im.complete \|\| im.naturalWidth === 0)` | `HTMLCollection` 没有 `.forEach`；**`loading="lazy"` 会让未滚动到的图 `naturalWidth === 0` → 整页 20/21 张假破图** | 先 `Array.from`；**不要给 `figure-img` 加 `loading="lazy"`**（本地图 5 MB 级无必要），或检测前 `scrollTo(0, scrollHeight)` 等 500ms |
-| 18 | 三视口溢出 | 文档级 `scrollWidth === clientWidth`；元素级向上查祖先链再判 | 装饰伪元素假溢出；`.table-wrap` / `.svg-wrap` 被误报 | 祖先链过滤 + 读 `getComputedStyle().overflowX` |
+| 17 | 破图检测 | `REND`，见[渲染校验](#渲染校验) | 延迟加载的图片尚未加载 | 滚动触发加载后检查 |
+| 18 | 三视口溢出 | `REND`，见[渲染校验](#渲染校验) | 装饰伪元素或滚动容器被误报 | 见假 FAIL 第 15、26、29 条 |
 | 19 | 图号 chip 齐全 | 每张裁切**图**恰 1 个 `class="fig-label"`；表格用 `class="fig-label t"`。**期望值 = 图数，不含表** | 把表格 label 一并计数 → 编号「重复」（实测 17 图 + 4 表 = 21 个，Table 1–4 与 Fig.1–4 撞号） | 按 class 是否含 `t` 分组计数，图的期望值只数非 `t` 项 |
 | 20 | 回路标签 vs 节点框 相交 | 回路标签压盖数为 0。只含主干箭头且未发现回路标签时通过 | **绿色回路标签 `GREEN['l'] = #1d6b3a` 与绿色节点副标题同色**（副标题用 `c['l']`），按 fill 筛会把节点副标题一起捞进来——实测 12 个里 4 个是假的，且它们本就在框内 `hit=1` 理所当然 | **按文本内容精确匹配回路标签清单**（`WANT = [...]`），不要只靠 fill 颜色 |
-| 21 | 目录模式、条目与锚点 | 按[目录模式](page-structure.md#页面导航)比较选定标题、链接顺序及唯一目标。L2 检查源 HTML，渲染检查实际 DOM | 三大区目录漏写模式标记会按完整目录检查 | 通过任务入口重新注入所需模式 |
-| 22 | 锚点遮挡 | **分两种形态**：① 侧栏模式判 `nav.right ≤ 目标.left`（横向不压正文），跳转后 `目标.top` 实测 22（`scroll-margin-top:22px`）；② 横条模式判 `目标.top ≥ 吸顶条 height`（实测 58 ≥ 44） | ① 拿横条判据套侧栏：`top=22 < navH=258` 会误判「被遮挡」 ② **平滑滚动未结束就测**，`scroll-behavior:smooth` 下页面长 1.8 万 px，1.5 s 才稳定 | 先判形态（`nav.right <= 正文.left + 1` 即侧栏），再选判据；轮询 `scrollY` 连续 3 次不变（间隔 200 ms，上限 6 s）后才测 |
-| 23 | claim → 证据台账 | 校验页面 claim、台账及包含的计算证据 | 引文断行、文字不同步或只核对了图表转录 | 用 `check_evidence.py` 定位错误，按 [证据台账规则](evidence.md)修正 |
+| 21 | 目录模式、条目与锚点 | 静态检查源 HTML，见[目录与锚点](#目录与锚点) | 旧三大区目录缺少模式标记 | 通过任务入口重新注入所需模式 |
+| 22 | 锚点遮挡 | `REND`，见[目录与锚点](#目录与锚点) | 平滑滚动未结束，或将横条判据套用于侧栏 | 按实际目录形态复测，见假 FAIL 第 33 条 |
+| 23 | claim → 证据台账 | L2 执行[全量证据校验](evidence.md#命令与失败处理)，第 12 项复用数值检查结果 | 引文断行、文字不同步或只核对了图表转录 | 需要详细错误时使用独立证据复核命令，修正后重跑 L2 |

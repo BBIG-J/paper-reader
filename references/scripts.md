@@ -25,26 +25,18 @@
 - `scripts/build_flow_svg.py`：带论文示例的 SVG 生成器。按 [SVG 规则](svg-rules.md#生成器--自检流程)替换示例内容，图例随实际节点和连线生成。
 - `scripts/verify_svg.py`：SVG 专项结构校验，与 L2 共用节点、坐标、箭头与列表判据。支持没有判断、分支和反馈回路的线性流程。用法 `verify_svg.py <html> [--steps N]`。退出码 0 表示通过，1 表示 SVG 校验失败，2 表示缺少 HTML 参数。原文对照及序列数量口径见 [SVG 规则](svg-rules.md#生成器--自检流程)。
 - `scripts/verify_render.py`：三视口的浏览器布局、破图和锚点自查。Paper-Reader 任务的入口、条件与退出码见[渲染校验](validation.md#渲染校验)。
-- `scripts/check_evidence.py`: **证据台账校验器**（2026-12-18 新增）。用法
-  `check_evidence.py <html> <paper_text.txt> <evidence.json> [--json] [--no-page-numbers]`。
-  校验页面标记、数字来源和派生统计量，详见[证据规则](evidence.md)。退出码 0 表示通过，1 表示有证据失败。
-  字段与失败处置见 [evidence.md](evidence.md)。
+- `scripts/check_evidence.py`：独立复核证据及查看详细错误的入口。用法和排查选项见[证据失败处理](evidence.md#命令与失败处理)。退出码 0 表示通过，1 表示证据失败。
 - `scripts/inject_toc.py`: **页内目录注入器**（2026-11-03 新增，配合 Step 4「页面导航」）。
-  从 `h2.sec-title` + `h3.sub` 生成目录（桌面左侧竖栏、窄屏顶部横条），补 `id`、注入 CSS/JS，三块用 `PR-TOC` 标记包裹。
-  - 幂等：实测连跑 3 次 md5 不变；`--remove` 可整体撤除。
-  - **id 复用**：h2 直接位于 `<section id="x">` 内时直接指该 section，不重复造 id。
-  - 选项、模式和验收条件见[页面导航](page-structure.md#页面导航)。
-  - 注入后的锚点与实际点击结果由[渲染校验](validation.md#渲染校验)检查。
+  选项、模式与样式见[页面导航](page-structure.md#页面导航)，静态与浏览器验收见[目录与锚点](validation.md#目录与锚点)。
   - **存量回填**：`for f in 可视摘要_*/*.html; do python scripts/inject_toc.py "$f"; done`；
-    上量前先挑 3 篇加 `--dry-run` 看条目清单（老篇目可能没有 `sec-title` 类名，条目会退化）。
+    批量处理前先用 `--dry-run` 检查代表性样例。旧页面若缺少正式标题结构，先修正文。
 - `scripts/check_l2.py`: **L2 23 项口径表校验器**（2026-11-03 新增；2026-12-18 加入证据台账项）。用法
   `check_l2.py <html> <paper_text.txt>`。**期望值全部按生成逻辑现算**，不内置任何单篇数字：
-  图形计数从 SVG 自解析、图例箭头数按图例区实扫、目录条目数按 `h2.sec-title + h3.sub` 数。
-  自动读取 HTML 同目录 `evidence.json`（或 `--evidence=<path>`）。各项含义见[交付校验](validation.md)。历史台账兼容见[证据失败处理](evidence.md#命令与失败处理)。
-  退出码 0 = 全部 PASS，1 = 有 FAIL。
+  图形计数从 SVG 自解析、图例箭头数按图例区实扫。L2 包含标准交付所需的全量证据检查，台账路径可用 `--evidence=<path>` 指定。
+  各项含义见[交付校验](validation.md)。历史台账兼容见[证据失败处理](evidence.md#命令与失败处理)。
+  退出码 0 表示静态项无失败，1 表示至少有一项静态失败。
   - 第 6 项对流程箭头数的检查见 [L2 校验表](validation.md#l2-逐项口径表期望值怎么算)。
-  - **第 7 项白名单**：三选一（class 关键词 ∪ 祖先 `.two-col` ∪ 节标题含贡献/局限/结论…），
-    见假 FAIL 第 31 条。
+  - 第 7 项与 `verify_svg.py` 共用[方法列表判据](svg-rules.md#解释列表与流程步骤)。
 - `scripts/update_references.py`: **references 更新与版本维护**（2026-12-18 新增）。
   `add` 把一条已验证的可复用经验写入 `references/updates.json`，重建 `references/updates.md` 和目标文档的自动维护区，并同步升级 patch 版本、`VERSION`、`SKILL.md` 的 `metadata.version` 与 `CHANGELOG.md`。`--dry-run` 预览，`--from-json lesson.json` 批量字段入口；`rebuild` 只重建生成区，`check` 校验版本、changelog、索引和生成区一致。
   - 退出码：0 = 成功或重复条目不重复写入；1 = 校验/参数错误。

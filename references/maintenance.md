@@ -86,6 +86,5 @@ python scripts/update_references.py check
    `data-claim` 标记、`check_evidence.py` 和 `check_l2.py` 的 12/23 项。
 4. 版本按影响选择：改变输出目录契约或必须迁移的接口 → `major`；
    新增向后兼容的校验/脚本/证据要求（旧页面可用兼容开关） → `minor`；只修文档或期望值 → `patch`。变更后运行
-   `update_references.py check`、`check_env.py --json`、`check_evidence.py`、
-   `check_l2.py`。
+   `update_references.py check`、`check_env.py --json` 并按[交付校验流程](validation.md)执行适用的校验。修改证据校验器时也可[独立复核证据](evidence.md#命令与失败处理)。
 5. 交付前须通过证据、静态 L2 和 SVG 校验。渲染按[交付校验流程](validation.md#渲染校验)执行，报告实际结果。

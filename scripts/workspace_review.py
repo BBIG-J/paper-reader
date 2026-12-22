@@ -8,12 +8,17 @@ import stat
 import uuid
 from pathlib import Path
 import sqlite3
+from tempfile import gettempdir
 
 from task_config import StaleReviewError, service_url, write_json
 
 
 def workspace_file(workspace):
-    return Path(workspace) / ".paper-reader" / "workspace.json"
+    root = Path(workspace).resolve()
+    path = root / ".paper-reader" / "workspace.json"
+    if not path.resolve().is_relative_to(root):
+        raise ValueError("项目配置必须位于工作区内")
+    return path
 
 
 def read_workspace(workspace):
@@ -43,128 +48,107 @@ def python_identity(value):
             "target": os.path.normcase(str(target)), "sha256": digest.hexdigest()}
 
 
-def configured_state_directory(override=None):
-    if override:
-        return override, "本次指定"
-    if value := os.environ.get("PAPER_READER_STATE_DIR"):
-        return value, "PAPER_READER_STATE_DIR"
-    return str(Path.home() / ".paper-reader"), "用户主目录默认"
-
-
-def host_state_root(workspace, directory=None):
-    value, _ = configured_state_directory(directory)
-    root = Path(value).expanduser()
-    if not root.is_absolute():
-        raise ValueError("宿主状态目录须使用绝对路径")
-    root = root.resolve()
-    if root.is_relative_to(Path(workspace).resolve()):
-        raise ValueError("确认记录须保存在工作区之外的宿主目录")
-    for parent in (root, *root.parents):
-        try:
-            mode = parent.stat().st_mode
-        except FileNotFoundError:
-            continue
-        if not stat.S_ISDIR(mode):
-            raise ValueError(f"宿主状态目录路径不是目录：{parent}")
-        break
+def session_root(workspace):
+    parent = Path(gettempdir()).resolve()
+    user = f"-{os.getuid()}" if hasattr(os, "getuid") else ""
+    root = parent / f"paper-reader-session-v1{user}"
+    if root.resolve() != root or root.is_relative_to(Path(workspace).resolve()):
+        raise ValueError("会话确认需要工作区之外的系统临时目录")
     return root
 
 
-def host_workspace_record(workspace, category, session_id=None, extension=".json", *, directory=None):
-    root = host_state_root(workspace, directory)
-    workspace = Path(workspace).resolve()
-    key = hashlib.sha256(os.fsencode(os.path.normcase(str(workspace)))).hexdigest()
-    if session_id is not None:
-        session_key = hashlib.sha256(session_id.encode("utf-8")).hexdigest()
-        path = root / category / key / f"{session_key}{extension}"
-    else:
-        path = root / category / f"{key}{extension}"
-    resolved = path.resolve()
-    if root.is_relative_to(workspace) or resolved.is_relative_to(workspace):
-        raise ValueError("确认记录须保存在工作区之外的宿主目录")
-    if not resolved.is_relative_to(root) or path.is_symlink():
-        raise ValueError("确认记录须位于宿主状态目录")
+def session_record(workspace, category, key, extension=".json"):
+    root = session_root(workspace)
+    workspace_key = hashlib.sha256(os.fsencode(os.path.normcase(str(Path(workspace).resolve())))).hexdigest()
+    record_key = hashlib.sha256(key.encode("utf-8")).hexdigest()
+    path = root / workspace_key / f"{category}-{record_key}{extension}"
+    if path.resolve() != path:
+        raise ValueError("会话确认路径不得经过链接")
     return path
 
 
-def is_python_approved(workspace, identity, *, directory=None):
-    if not identity:
+def prepare_session_record(path):
+    root = path.parent.parent
+    mode = 0o777 if os.name == "nt" else 0o700
+    root.mkdir(mode=mode, exist_ok=True)
+    if hasattr(os, "getuid"):
+        info = root.stat()
+        if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077:
+            raise ValueError("系统临时目录中的会话记录不可由其他用户访问")
+    path.parent.mkdir(mode=mode, exist_ok=True)
+
+
+def is_python_approved(workspace, identity, key):
+    if not identity or not key:
         return False
     try:
-        path = host_workspace_record(workspace, "python-approvals", directory=directory)
+        path = session_record(workspace, "python", key)
+        prepare_session_record(path)
         return json.loads(path.read_text(encoding="utf-8")) == identity
     except (OSError, ValueError, RuntimeError):
         return False
 
 
-def approve_python(workspace, identity, launcher, *, directory=None):
+def approve_python(workspace, identity, launcher, key, *, write=write_json):
     if not identity or python_identity(launcher) != identity:
         raise ValueError("解释器自预检后已变化或无法核验，请重新预检并确认")
-    path = host_workspace_record(workspace, "python-approvals", directory=directory)
-    path.parent.mkdir(mode=0o777 if os.name == "nt" else 0o700, parents=True, exist_ok=True)
-    write_json(path, identity)
+    path = session_record(workspace, "python", key)
+    prepare_session_record(path)
+    write(path, identity)
 
 
-def read_mineru_policy(workspace, session_id=None, *, directory=None):
-    path = host_workspace_record(workspace, "mineru-policies", session_id, directory=directory)
+def mineru_defaults(defaults):
+    return [defaults.get("mineru_enabled") is True, defaults.get("mineru_url"),
+            defaults.get("mineru_revision")]
+
+
+def mineru_context(workspace, key):
+    current = mineru_defaults(read_workspace(workspace)["defaults"])
+    if not key:
+        return None, [current, None]
+    path = session_record(workspace, "mineru", key)
+    prepare_session_record(path)
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         if (not isinstance(data, dict) or not isinstance(data.get("revision"), str)
                 or type(data.get("enabled")) is not bool
-                or data.get("scope") != ("session" if session_id else "workspace")):
+                or data.get("scope") not in ("session", "task")):
             raise ValueError("确认记录结构无效")
-        url = data["url"]
-        if (data["enabled"] and isinstance(url, str) and url and service_url(url) == url
+        url = data.get("url")
+        if not (data["enabled"] and isinstance(url, str) and url and service_url(url) == url
                 or not data["enabled"] and url is None):
-            return data
-        raise ValueError("确认记录的接口无效")
+            raise ValueError("确认记录的接口无效")
+        return (data if data.get("preferences") == current else None), [current, data["revision"]]
     except FileNotFoundError:
-        return None
-    except (ValueError, KeyError) as exc:
-        raise ValueError(f"无法读取 MinerU 确认记录：{path}（{exc}）") from exc
-
-
-def mineru_context(workspace, session_id, *, directory=None):
-    default = read_mineru_policy(workspace, directory=directory)
-    session = read_mineru_policy(workspace, session_id, directory=directory) if session_id else None
-    revisions = ((default or {}).get("revision"), (session or {}).get("revision"))
-    active = session if session and session.get("workspace_revision") == revisions[0] else default
-    return active, revisions
-
-
-def effective_mineru_policy(workspace, session_id, *, directory=None):
-    return mineru_context(workspace, session_id, directory=directory)[0]
+        return None, [current, None]
+    except ValueError as exc:
+        raise ValueError(f"无法读取 MinerU 会话确认：{exc}") from exc
 
 
 @contextmanager
-def lock_mineru_settings(workspace, session_id, expected, *, directory=None):
-    database = host_workspace_record(workspace, "mineru-policy-locks", extension=".sqlite3", directory=directory)
-    database.parent.mkdir(parents=True, exist_ok=True)
+def lock_mineru_settings(workspace, key, expected):
+    database = session_record(workspace, "lock", "workspace", ".sqlite3")
+    prepare_session_record(database)
     try:
         connection = sqlite3.connect(database, timeout=2)
     except sqlite3.OperationalError as exc:
-        raise ValueError(f"无法写入宿主状态目录：{database.parent}") from exc
+        raise ValueError("无法写入 Paper-Reader 的会话确认记录") from exc
     with closing(connection):
         try:
             connection.execute("BEGIN IMMEDIATE")
         except sqlite3.OperationalError as exc:
-            raise ValueError("MinerU 设置正在更新，请重新预检") from exc
-        if mineru_context(workspace, session_id, directory=directory)[1] != expected:
+            raise ValueError("项目设置正在更新，请重新预检") from exc
+        if mineru_context(workspace, key)[1] != expected:
             raise StaleReviewError("MinerU 设置在表单打开后已更新，请重新发起任务")
         yield
 
 
-def confirm_mineru_policy(workspace, session_id, scope, enabled, url, *, directory=None):
-    if scope == "session" and not session_id:
-        raise ValueError("保存会话 MinerU 配置需要预检提供 --session-id")
-    session_key = session_id if scope == "session" else None
-    path = host_workspace_record(workspace, "mineru-policies", session_key, directory=directory)
-    record = {"scope": scope, "enabled": enabled, "url": url if enabled else None,
-              "revision": uuid.uuid4().hex}
-    if session_key:
-        record["workspace_revision"] = (read_mineru_policy(workspace, directory=directory) or {}).get("revision")
-    path.parent.mkdir(mode=0o777 if os.name == "nt" else 0o700, parents=True, exist_ok=True)
-    write_json(path, record)
+def confirm_mineru_policy(workspace, key, session_id, enabled, url, preferences, *, write):
+    path = session_record(workspace, "mineru", key)
+    prepare_session_record(path)
+    record = {"scope": "session" if session_id else "task", "enabled": enabled,
+              "url": url if enabled else None, "revision": uuid.uuid4().hex, "preferences": preferences}
+    write(path, record)
     return record
 
 
@@ -209,22 +193,31 @@ def review_status(payload, workspace_data, overrides):
     return {"status": "required" if reasons else "summary", "reasons": reasons, "overrides": overrides}
 
 
-def accept_review(payload, action):
+def accept_review(payload, action, *, updates=None, mineru_updates=None, write=write_json):
     if not payload["status"]["required_ok"]:
         raise ValueError("所选 Python 未通过自检，请修改本次配置后再核对")
     workspace = payload["workspace"]
     data = read_workspace(workspace)
     previous = data["accepted"] or {}
     current = critical_values(payload)
-    if action == "save":
+    if updates is not None:
+        data["defaults"].update(updates)
+        edited = {"python": "python", "chrome": "chrome", "no_render": "chrome",
+                  "output_dir": "output_dir", "memory_dir": "log", "write_log": "log"}
+        groups = {edited[key] for key in updates if key in edited}
+        data["accepted"] = {**(previous or current), **{
+            key: value for key, value in current.items() if key.removesuffix("_fallback") in groups
+        }}
+    elif action == "save":
         paths = payload["placeholders"]
         mineru = payload["mineru"]
-        saved_url = mineru["url"] if mineru["source"] in ("--mineru-url", "工作区默认") else None
-        data["defaults"] = {
+        saved_url = (mineru["url"] if not payload.get("pdf_input") and mineru["source"] == "--mineru-url"
+                     else data["defaults"].get("mineru_url"))
+        data["defaults"].update({
             "python": paths["PY"], "chrome": paths["CHROME"], "no_render": payload["render_disabled"],
             "output_dir": paths["OUTPUT_DIR"], "memory_dir": paths["MEMORY_DIR"], "write_log": payload["write_log"],
             "mineru_url": saved_url,
-        }
+        })
         # A workspace default pins the effective values rather than the failed candidates.
         current.update(python_fallback=None, chrome_fallback=None)
         data["accepted"] = current
@@ -235,7 +228,10 @@ def accept_review(payload, action):
                 previous[key] = value
         data["accepted"] = previous
 
+    if mineru_updates:
+        data["defaults"].update(mineru_updates)
+
     path = workspace_file(workspace)
     path.parent.mkdir(parents=True, exist_ok=True)
-    write_json(path, data)
+    write(path, data)
     payload["review"].update(status="accepted", action=action)

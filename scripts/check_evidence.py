@@ -18,10 +18,9 @@ Checks performed:
   * claim text: it must occur in an element carrying that data-claim after
     NFKC and whitespace-insensitive normalization (sub/sup are retained)
   * every data-claim id must resolve to a ledger claim
-  * every .conclusion / .fig-explain must carry at least one data-claim
+  * every supported conclusion container must carry at least one data-claim
   * all numeric values on the page (all forms, not only three decimals) must
-    be either in the extracted text or explicitly declared in figure/table/
-    metadata evidence
+    trace to the ledger, with each claim checked against its own evidence
 
 Exit code 0 = all checks pass; 1 = at least one check failed.
 """
@@ -32,6 +31,8 @@ import json
 import re
 import sys
 import unicodedata
+from decimal import Decimal
+from fractions import Fraction
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -50,8 +51,9 @@ SKIP_TAGS = {
 # kept for claim matching, but their contents are skipped when scanning page
 # numbers so a subscript "4" in LiFePO4 does not look like a measured value.
 CLAIM_SKIP_TAGS = SKIP_TAGS - {"sup", "sub"}
-EVIDENCE_TYPES = {"text", "figure", "table", "metadata"}
-REQUIRED_CLAIM_CLASSES = {"conclusion", "fig-explain"}
+EVIDENCE_TYPES = {"text", "figure", "table", "metadata", "calculation"}
+CLAIM_CONTAINER_CLASSES = frozenset({"conclusion", "fig-explain", "concl", "key-finding"})
+CALCULATION_LABEL = "据原文数据计算"
 
 # Deliberately broad: integers, decimals, thousands separators, percentages,
 # unicode minus, and scientific notation. The preceding-character test below
@@ -109,6 +111,7 @@ def clean_for_numbers(text):
     text = CN_REF_RE.sub(" ", text)
     text = CITATION_RE.sub(" ", text)
     text = re.sub(r"(?<=\d),(?=\d{3}\b)", "", text)
+    text = re.sub(r"(?<=\d)\s+%", "%", text)
     return text.replace("\u2212", "-")
 
 
@@ -131,7 +134,8 @@ def numbers_in(text, *, clean=False):
             prev = text[start - 1]
             # 2 in LiFePO4 / O2 is part of the identifier; 2.0 in 0.4C-2.0C
             # is a range endpoint because its token starts with a sign/dash.
-            if prev.isalnum() or prev in "_.":
+            # Chinese prose can place a number directly after a character.
+            if prev in "_." or (prev.isalnum() and not "\u3400" <= prev <= "\u9fff"):
                 if token[0] not in "-+\u2212":
                     continue
         out.append(normalize_number(token))
@@ -174,14 +178,21 @@ class DOM(HTMLParser):
 
 
 def classes(node):
-    return set(filter(None, (node.attrs.get("class") or "").split()))
+    return set((node.attrs.get("class") or "").split())
+
+
+def excluded(node, tags):
+    return (node.tag in tags
+            or bool(classes(node) & {"toc", "footer"})
+            or "hidden" in node.attrs
+            or node.attrs.get("aria-hidden") == "true")
 
 
 def text_content(node):
     parts = []
 
     def walk(n):
-        if n.tag in CLAIM_SKIP_TAGS:
+        if excluded(n, CLAIM_SKIP_TAGS):
             return
         for child in n.children:
             if isinstance(child, str):
@@ -201,52 +212,117 @@ def parse_page(path):
     visible = []
     claims = {}
     claim_containers = []
+    scoped_text = {}
 
-    def walk(node, skipped=False, ignored=False):
+    def walk(node, skipped=False, ignored=False, scope=()):
         # data-evidence-ignore only hides generated copy from page-wide number
         # scanning. It must NOT hide a claim container or its claim from the
         # evidence check (that would let an author silently switch off the
-        # required .conclusion/.fig-explain coverage).
-        structural = (
-            skipped
-            or node.tag in SKIP_TAGS
-            or "toc" in classes(node)
-            or "footer" in classes(node)
-            or node.attrs.get("aria-hidden") == "true"
-        )
+        # required conclusion container coverage).
+        structural = skipped or excluded(node, SKIP_TAGS)
         ignored = ignored or node.attrs.get("data-evidence-ignore") == "true"
         visible_skip = structural or ignored
         if not structural:
-            claim = (node.attrs.get("data-claim") or "").strip()
-            if claim:
-                ids = claim.replace(",", " ").split()
+            ids = tuple((node.attrs.get("data-claim") or "").replace(",", " ").split())
+            if ids:
+                scope = ids
                 body = norm_text(text_content(node))
                 for cid in ids:
                     claims.setdefault(cid, []).append(body)
-            if classes(node) & REQUIRED_CLAIM_CLASSES:
-                claim_containers.append(
-                    {
-                        "class": sorted(classes(node) & REQUIRED_CLAIM_CLASSES),
-                        "claim": (node.attrs.get("data-claim") or "").strip(),
-                    }
-                )
+            if not ids and (container_classes := classes(node) & CLAIM_CONTAINER_CLASSES):
+                claim_containers.append(sorted(container_classes))
         for child in node.children:
             if isinstance(child, str):
-                if not visible_skip and node.tag not in SKIP_TAGS:
+                if not visible_skip:
                     visible.append(child)
+                if scope and not structural:
+                    scoped_text.setdefault(scope, []).append(child)
             else:
-                walk(child, structural, ignored)
+                walk(child, structural, ignored, scope)
 
     walk(parser.root)
     return {
         "visible": " ".join(visible),
         "claims": claims,
         "claim_containers": claim_containers,
+        "scoped_text": scoped_text,
     }
 
 
 def clean_source(text):
     return norm_text(text)
+
+
+def quote_in_source(quote, source):
+    if not quote:
+        return False
+    start = r"(?<![\d+−-])(?<!\d[.,])" if quote[0].isdigit() else ""
+    end = r"(?!\d|[.,]\d|\s*%)" if quote[-1].isdigit() else ""
+    return re.search(start + re.escape(quote) + end, source) is not None
+
+
+def calculation_number(value):
+    token = norm_text(value) if isinstance(value, str) else ""
+    if not NUMBER_RE.fullmatch(token):
+        raise ValueError("expected a numeric string, optionally ending in %")
+    token = normalize_number(token)
+    number = Decimal(token.removesuffix("%"))
+    if abs(number.as_tuple().exponent) > 1000:
+        raise ValueError("numeric exponent is out of range")
+    return token, Fraction(number)
+
+
+def calculate(operation, values):
+    if operation == "sum":
+        return sum(values)
+    if operation == "mean":
+        return sum(values) / len(values)
+    if operation not in ("difference", "ratio", "percentage", "percent_change"):
+        raise ValueError("unsupported operation")
+    if len(values) != 2:
+        raise ValueError("%s requires exactly two inputs" % operation)
+    first, second = values
+    if operation == "difference":
+        return first - second
+    if not second:
+        raise ValueError("denominator must be nonzero")
+    if operation == "percent_change":
+        return (first - second) / second * 100
+    return first / second * (100 if operation == "percentage" else 1)
+
+
+def calculation_result(evidence, source_numbers):
+    for field in ("unit", "basis"):
+        if not isinstance(evidence.get(field), str) or not evidence[field].strip():
+            raise ValueError("%s is required" % field)
+    inputs = evidence.get("inputs")
+    if not isinstance(inputs, list) or not inputs:
+        raise ValueError("inputs must be a non-empty list")
+    values = []
+    for index, item in enumerate(inputs, 1):
+        if not isinstance(item, dict) or type(item.get("evidence")) is not int:
+            raise ValueError("input %d needs a 1-based evidence index" % index)
+        token, value = calculation_number(item.get("value"))
+        if token not in source_numbers.get(item["evidence"], ()):
+            raise ValueError("input %d is absent from the referenced text/figure/table evidence" % index)
+        values.append(value)
+    operation = evidence.get("operation")
+    expected = calculate(operation, values)
+    token, actual = calculation_number(evidence.get("result"))
+    if operation in ("percentage", "percent_change") and not token.endswith("%"):
+        raise ValueError("percentage results must end in %")
+    places = evidence.get("places")
+    if places is not None:
+        if type(places) is not int or not 0 <= places <= 12:
+            raise ValueError("places must be an integer between 0 and 12")
+        scale = 10 ** places
+        scaled = abs(expected) * scale
+        whole, remainder = divmod(scaled.numerator, scaled.denominator)
+        rounded = Fraction(whole + (2 * remainder >= scaled.denominator), scale)
+        expected = -rounded if expected < 0 else rounded
+    if actual != expected:
+        raise ValueError("result does not match the operation and rounding")
+    return token
 
 
 def validate(html_path, source_path, evidence_path, *, page_numbers=True):
@@ -283,11 +359,12 @@ def validate(html_path, source_path, evidence_path, *, page_numbers=True):
         claims = []
 
     source_nums = set(numbers_in(source, clean=True))
-    allowed_nums = set(source_nums)
+    allowed_nums = set()
     seen_ids = set()
-    claim_by_id = {}
+    numbers_by_claim = {}
+    evidence_by_claim = {}
     evidence_count = 0
-    declared_by_type = {"text": set(), "figure": set(), "table": set(), "metadata": set()}
+    declared_by_type = {typ: set() for typ in sorted(EVIDENCE_TYPES)}
 
     for i, claim in enumerate(claims, 1):
         where = "claims[%d]" % i
@@ -311,8 +388,9 @@ def validate(html_path, source_path, evidence_path, *, page_numbers=True):
         if not isinstance(evidence, list) or not evidence:
             errors.append("%s.evidence must be a non-empty list" % cid)
             evidence = []
-        claim_by_id[cid] = claim
         claim_declared = set()
+        calculation_sources = {}
+        calculations = []
 
         for j, ev in enumerate(evidence, 1):
             ewhere = "%s.evidence[%d]" % (cid, j)
@@ -324,14 +402,19 @@ def validate(html_path, source_path, evidence_path, *, page_numbers=True):
             if typ not in EVIDENCE_TYPES:
                 errors.append("%s.type must be one of %s" % (ewhere, sorted(EVIDENCE_TYPES)))
                 continue
+            if typ == "calculation":
+                calculations.append((ewhere, ev))
+                continue
+            previous_errors = len(errors)
             location = str(ev.get("location") or "").strip()
             if not location:
                 errors.append("%s.location is required" % ewhere)
             if typ == "text":
                 quote = str(ev.get("quote") or "").strip()
+                normalized_quote = norm_text(quote)
                 if not quote:
                     errors.append("%s text evidence needs quote" % ewhere)
-                elif norm_text(quote) not in source:
+                elif not quote_in_source(normalized_quote, source):
                     errors.append("%s quote not found in source text: %s" % (ewhere, quote[:90]))
             elif typ == "figure":
                 if not FIGURE_LOC_RE.search(location):
@@ -354,25 +437,47 @@ def validate(html_path, source_path, evidence_path, *, page_numbers=True):
                 errors.append("%s.numbers must be a list" % ewhere)
                 raw_nums = []
             for val in raw_nums:
-                found = numbers_in(str(val))
+                found = numbers_in(norm_text(str(val)))
                 if not found:
                     errors.append("%s.numbers entry has no number: %r" % (ewhere, val))
                 declared.update(found)
-            # Metadata quotes carry the values that have no paper text source
-            # (for example an IF badge). They are accepted as declared values.
-            if typ == "metadata" and ev.get("quote"):
+            if typ == "text":
+                quoted_nums = set(numbers_in(normalized_quote, clean=True))
+                if extra := sorted(declared - quoted_nums):
+                    errors.append("%s.numbers contains number(s) absent from its quote: %s"
+                                  % (ewhere, ", ".join(extra)))
+                declared = quoted_nums
+            elif typ == "metadata" and ev.get("quote"):
                 declared.update(numbers_in(str(ev.get("quote")), clean=True))
+            if len(errors) != previous_errors:
+                continue
             claim_declared.update(declared)
             declared_by_type[typ].update(declared)
             allowed_nums.update(declared)
+            if typ in ("text", "figure", "table"):
+                calculation_sources[j] = declared
 
-        claim_nums = set(numbers_in(claim_text, clean=True))
-        # Numbers declared by a different claim must not silently authorize
-        # this claim. Page-wide scanning still uses the accumulated allowed_nums.
-        missing_claim_nums = sorted(claim_nums - (source_nums | claim_declared))
+        claim_nums = set(numbers_in(norm_text(claim_text), clean=True))
+        cnorm = re.sub(r"\s+", "", norm_text(claim_text))
+        for ewhere, ev in calculations:
+            try:
+                result = calculation_result(ev, calculation_sources)
+                if result not in claim_nums:
+                    raise ValueError("result must appear in the associated claim")
+                if CALCULATION_LABEL not in cnorm:
+                    raise ValueError("the associated claim must visibly label the result as “%s”" % CALCULATION_LABEL)
+            except ValueError as exc:
+                errors.append("%s calculation: %s" % (ewhere, exc))
+                continue
+            claim_declared.add(result)
+            declared_by_type["calculation"].add(result)
+            allowed_nums.add(result)
+        numbers_by_claim[cid] = claim_nums
+        evidence_by_claim[cid] = claim_declared
+        missing_claim_nums = sorted(claim_nums - claim_declared)
         if missing_claim_nums:
             errors.append(
-                "%s has number(s) with no text/figure/table/metadata source: %s"
+                "%s has number(s) with no text/figure/table/metadata/calculation source: %s"
                 % (cid, ", ".join(missing_claim_nums))
             )
 
@@ -380,31 +485,32 @@ def validate(html_path, source_path, evidence_path, *, page_numbers=True):
         if not refs:
             errors.append("%s is not present via data-claim on the page" % cid)
         else:
-            cnorm = re.sub(r"\s+", "", norm_text(claim_text))
             if not any(cnorm and cnorm in re.sub(r"\s+", "", ref) for ref in refs):
                 errors.append("%s claim text not found verbatim in its data-claim element" % cid)
 
     # Any data-claim id that is not in the ledger is a hard failure.
-    for cid, refs in sorted(page["claims"].items()):
-        if cid not in claim_by_id:
-            errors.append("page data-claim %s has no ledger entry" % cid)
-        elif not any(
-            re.sub(r"\s+", "", norm_text(str(claim_by_id[cid].get("claim") or "")))
-            in re.sub(r"\s+", "", r)
-            for r in refs
-        ):
-            errors.append("page element for %s does not contain its claim text" % cid)
+    for cid in sorted(page["claims"].keys() - seen_ids):
+        errors.append("page data-claim %s has no ledger entry" % cid)
 
     if not page["claims"]:
         errors.append("page has no data-claim elements")
-    for c in page["claim_containers"]:
-        if not c["claim"]:
-            errors.append(".%s has no data-claim" % "/.".join(c["class"]))
+    for container_classes in page["claim_containers"]:
+        errors.append(".%s has no data-claim" % "/.".join(container_classes))
+
+    # Catch additional numbers in tagged text that were omitted from its
+    # ledger sentence, without duplicating errors for numbers already checked.
+    for scope, parts in page["scoped_text"].items():
+        remaining = set(numbers_in(norm_text(" ".join(parts)), clean=True))
+        for cid in scope:
+            remaining.difference_update(numbers_by_claim.get(cid, ()), evidence_by_claim.get(cid, ()))
+        if remaining:
+            errors.append("data-claim %s has extra number(s) without evidence: %s"
+                          % (" ".join(scope), ", ".join(sorted(remaining))))
 
     missing_page_nums = []
     if page_numbers:
         body = page["visible"]
-        page_nums = set(numbers_in(body, clean=True))
+        page_nums = set(numbers_in(norm_text(body), clean=True))
         missing_page_nums = sorted(page_nums - allowed_nums)
         if missing_page_nums:
             errors.append(
@@ -421,7 +527,7 @@ def validate(html_path, source_path, evidence_path, *, page_numbers=True):
         "page_claim_ids": len(page["claims"]),
         "source_numbers": len(source_nums),
         "declared_numbers": len(allowed_nums - source_nums),
-        "visible_numbers": len(set(numbers_in(page["visible"], clean=True))) if page_numbers else 0,
+        "visible_numbers": len(page_nums) if page_numbers else 0,
         "missing_page_numbers": missing_page_nums,
         "declared_by_type": {k: len(v) for k, v in declared_by_type.items()},
     }

@@ -104,7 +104,7 @@ def marker_is_pending(path):
     return json.loads(path.read_text(encoding="utf-8"))["status"] != "confirmed"
 
 
-def serve_review(session, marker, *, open_browser=True):
+def serve_review(session, marker, *, open_browser=True, confirmed_marker_written=False):
     token = secrets.token_urlsafe(24)
     prefix = f"/{token}/"
     page = Path(__file__).with_name("review_form.html").read_bytes()
@@ -185,6 +185,7 @@ def serve_review(session, marker, *, open_browser=True):
     finally:
         if session.status == "pending":
             session.terminate("表单服务中断")
-        write_json(marker, {"status": session.status, "reason": session.reason})
+        if session.status != "confirmed" or not confirmed_marker_written:
+            write_json(marker, {"status": session.status, "reason": session.reason})
     if session.status != "confirmed":
         raise ValueError(session.reason)

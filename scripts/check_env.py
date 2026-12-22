@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import nullcontext
+from copy import deepcopy
 import glob
 import json
 import os
@@ -14,18 +15,19 @@ from pathlib import Path
 
 from review_form import ReviewSession, marker_is_pending, review_marker, serve_review
 from task_config import (StaleReviewError, mineru_state_path, mineru_status, pdf_binding, read_mineru_observation,
-                         record_probe, service_url, write_json)
+                         record_probe, service_url, write_json, write_json_batch)
 from task_summary import configuration_summary, summary_rows
-from workspace_review import (accept_review, approve_python, configured_state_directory, confirm_mineru_policy,
-                              critical_values, effective_mineru_policy, host_state_root, is_python_approved,
-                              lock_mineru_settings, mineru_context, python_identity, read_workspace, review_status)
+from workspace_review import (accept_review, approve_python, confirm_mineru_policy, critical_values,
+                              is_python_approved, lock_mineru_settings, mineru_context, mineru_defaults,
+                              prepare_session_record, python_identity, read_workspace, review_status,
+                              session_record)
 
 SCRIPTS = Path(__file__).resolve().parent
-TASK_SCHEMA = 3
+TASK_SCHEMA = 4
 PACKAGE_NAMES = ("fitz", "pdfplumber", "PIL", "playwright")
 MINERU_ENV = "PAPER_READER_MINERU_URL"
 PREVIEW_OPTIONS = ("python", "chrome", "no_render", "render", "output_dir", "temp_dir", "memory_dir",
-                   "write_log", "mineru", "no_mineru", "mineru_url", "state_dir")
+                   "write_log", "mineru", "no_mineru", "mineru_url")
 
 
 def probe_runtime(py):
@@ -183,27 +185,42 @@ def probe_mineru(py, url=None):
                 "error": f"未取得探活结果（{type(exc).__name__}）"}
 
 
-def resolve(args):
+def approval_key(session_id, task_id):
+    if session_id:
+        codex_thread = os.environ.get("CODEX_THREAD_ID", "").strip()
+        return json.dumps(["session", codex_thread, session_id])
+    return f"task:{task_id}" if task_id else None
+
+
+def task_approval_key(payload):
+    return approval_key(payload.get("session_id"), payload.get("task_id"))
+
+
+def resolve(args, *, task_id=None, approved_python=None):
     workspace = Path(args.workspace or Path.cwd()).expanduser().resolve(strict=True)
     if not workspace.is_dir():
         raise ValueError("工作区须为目录")
     workspace_data = read_workspace(workspace)
     defaults = workspace_data["defaults"]
     session_id = args.session_id
-    state_dir, state_source = configured_state_directory(args.state_dir)
-    state_directory = {"path": state_dir, "source": state_source, "status": "ready"}
+    key = approval_key(session_id, task_id)
+    storage = {"status": "ready", "scope": "session" if session_id else "task"}
     try:
-        state_dir = str(host_state_root(workspace, state_dir))
-        state_directory["path"] = state_dir
-        policy, revisions = mineru_context(workspace, session_id, directory=state_dir)
+        if key:
+            record = session_record(workspace, "lock", "workspace", ".sqlite3")
+            prepare_session_record(record)
+            with tempfile.TemporaryFile(dir=record.parent):
+                pass
+        policy, revisions = mineru_context(workspace, key)
     except (OSError, ValueError, RuntimeError) as exc:
-        state_directory.update(status="unavailable", error=str(exc))
-        policy, revisions = None, (None, None)
+        storage.update(status="unavailable", error=str(exc))
+        policy, revisions = None, [mineru_defaults(defaults), None]
     saved_python = defaults.get("python") if not args.python else None
     candidate = executable(saved_python) if saved_python else None
     candidate_identity = python_identity(candidate)
-    python_confirmation_required = bool(candidate and not is_python_approved(workspace, candidate_identity,
-                                                                               directory=state_dir))
+    confirmed_in_form = candidate_identity and approved_python == candidate_identity
+    python_confirmation_required = bool(candidate and not confirmed_in_form and not is_python_approved(
+        workspace, candidate_identity, key))
     if python_confirmation_required:
         python = setting(None, "工作区默认", candidate, "待确认此路径，解释器尚未启动")
         version, packages = None, dict.fromkeys(PACKAGE_NAMES)
@@ -223,7 +240,7 @@ def resolve(args):
         "SKILL_DIR": setting(str(SCRIPTS.parent), "当前技能入口"),
     }
     py = python["value"]
-    policy_source = ("会话已确认" if policy["scope"] == "session" else "工作区已确认") if policy else None
+    policy_source = ("会话已确认" if policy["scope"] == "session" else "本次任务已确认") if policy else None
     policy_url = policy["url"] if policy and policy["enabled"] else None
     saved_url = defaults.get("mineru_url")
     configured_url = args.mineru_url or policy_url or saved_url or os.environ.get(MINERU_ENV)
@@ -234,13 +251,14 @@ def resolve(args):
         url = service_url(configured_url)
     except ValueError as exc:
         url_error = str(exc)
-    requested = not args.no_mineru and (args.mineru or bool(policy_url))
+    default_enabled = policy["enabled"] if policy else defaults.get("mineru_enabled") is True
+    requested = not args.no_mineru and (args.mineru or default_enabled)
     matches_policy = bool(policy and requested == policy["enabled"]
                           and (not requested or url == policy_url))
     state = mineru_status(url, enabled=matches_policy and requested, source=url_source)
     state.update(requested=requested, choice_explicit=args.mineru or args.no_mineru,
                  review_required=not matches_policy, reconfigure_required=False,
-                 policy_status=("unavailable" if state_directory["status"] == "unavailable" else
+                 policy_status=("unavailable" if storage["status"] == "unavailable" else
                                 "confirmed" if matches_policy else "unconfirmed"))
     if matches_policy:
         state["policy"] = policy
@@ -249,9 +267,9 @@ def resolve(args):
         state["error"] = url_error or "已请求启用，请指定 MinerU 服务地址"
     parser = None
     if args.parser:
-        if state_directory["status"] == "unavailable":
+        if storage["status"] == "unavailable":
             parser = {"ok": False, "configured": state["configured"], "attempted": False,
-                      "error": state_directory["error"]}
+                      "error": storage["error"]}
         else:
             parser = (probe_mineru(py, url) if url else {
                 "ok": False, "configured": False, "attempted": False,
@@ -261,8 +279,9 @@ def resolve(args):
     payload = {
         "schema": TASK_SCHEMA,
         "workspace": str(workspace),
-        "state_directory": state_directory,
+        "session_storage": storage,
         "session_id": session_id,
+        "codex_thread_id": os.environ.get("CODEX_THREAD_ID", "").strip(),
         "mineru_revisions": list(revisions),
         "placeholders": {name: item["value"] for name, item in config.items()},
         "config": config,
@@ -338,7 +357,7 @@ def show(payload, args):
 def load_config(path):
     config_path = Path(path).resolve(strict=True)
     payload = json.loads(config_path.read_text(encoding="utf-8"))
-    if (payload.get("schema") not in (1, 2, TASK_SCHEMA) or
+    if (payload.get("schema") not in (1, 2, 3, TASK_SCHEMA) or
             Path(payload["placeholders"]["SKILL_DIR"]) != SCRIPTS.parent):
         raise ValueError("任务配置不属于当前 Paper-Reader 入口")
     state_path = mineru_state_path(config_path, payload["task_id"], payload["mineru"]["url"])
@@ -360,7 +379,11 @@ def show_saved_status(payload, config_path, state_path):
                     observed["upload"] = "unverified"
     state.update(observed)
     payload["status"]["parser_available"] = state["probe"] == "passed"
-    state["reconfigure_required"] = bool(state.get("policy") and state["enabled"] and state["probe"] == "failed")
+    retry = payload.get("mineru_retry")
+    acknowledged = retry == {"url": state["url"], "attempt_id": observed.get("attempt_id")}
+    failed = bool(state.get("policy") and state["enabled"] and state["probe"] == "failed")
+    state["reconfigure_required"] = failed and not acknowledged
+    state["retry_pending"] = failed and acknowledged
 
 
 def require_review(payload):
@@ -368,74 +391,75 @@ def require_review(payload):
         raise ValueError("工作区配置仍待用户核对；只有在收到选择后才能执行任务")
 
 
-def require_workspace_python_approval(payload):
+def require_workspace_python_approval(payload, *, approved_python=None):
     python = payload["config"]["PY"]
     if python["source"] == "工作区默认":
+        configured = read_workspace(payload["workspace"])["defaults"].get("python")
+        if not configured or executable(configured) != python["value"]:
+            raise ValueError("工作区默认 Python 已变化，请重新预检")
         current = python_identity(python["value"])
-        if current != payload["python_identity"] or not is_python_approved(
-                payload["workspace"], current, directory=payload.get("state_directory", {}).get("path")):
+        confirmed_in_form = current and approved_python == current
+        if not current or current != payload["python_identity"] or not (confirmed_in_form or is_python_approved(
+                payload["workspace"], current, task_approval_key(payload))):
             raise ValueError("工作区默认 Python 的确认已失效，请重新预检")
 
 
-def save_mineru_choice(payload, scope):
+def save_mineru_choice(payload, preferences, *, write):
     require_review(payload)
-    require_workspace_python_approval(payload)
     state = payload["mineru"]
     enabled = state["requested"]
     if not state.get("choice_explicit") or (enabled and not state["configured"]):
-        raise ValueError("请用 --mineru 指定待确认的接口，或用 --no-mineru 明确选择关闭")
-    state["policy"] = confirm_mineru_policy(payload["workspace"], payload.get("session_id"), scope,
-                                           enabled, state["url"], directory=payload["state_directory"]["path"])
-    state.pop("approval", None)
+        raise ValueError("请明确选择 MinerU 开关及启用时的接口")
+    state["policy"] = confirm_mineru_policy(payload["workspace"], task_approval_key(payload),
+                                           payload.get("session_id"), enabled, state["url"], preferences,
+                                           write=write)
     state.update(enabled=enabled, review_required=False, policy_status="confirmed",
-                 decision_source="会话已确认" if scope == "session" else "工作区已确认")
+                 decision_source="会话已确认" if payload.get("session_id") else "本次任务已确认")
 
 
-def approve_pending_python(payload):
+def pending_python_path(payload):
     if not payload["python_confirmation_required"]:
         raise ValueError("本次配置没有等待确认的工作区默认 Python")
     selected = payload["config"]["PY"]["requested"]
     current = read_workspace(payload["workspace"])["defaults"].get("python")
     if not current or executable(current) != selected:
         raise ValueError("工作区默认 Python 路径已变化，请重新预检")
-    approve_python(payload["workspace"], payload["pending_python"], selected,
-                   directory=payload.get("state_directory", {}).get("path"))
+    return selected
 
 
 def save_workspace_review(payload, action):
     if payload["python_confirmation_required"]:
-        raise ValueError("工作区默认 Python 尚未确认，请先确认路径或修改本次解释器")
+        raise ValueError("工作区默认 Python 尚未确认，请在本地浏览器表单核对")
     require_workspace_python_approval(payload)
-    if action == "save" and payload["status"]["required_ok"]:
-        approve_python(payload["workspace"], payload["python_identity"], payload["placeholders"]["PY"],
-                       directory=payload.get("state_directory", {}).get("path"))
     accept_review(payload, action)
 
 
-def browser_review(config_path, first, *, open_browser):
-    if not first.get("pdf_input") or not first.get("preview_options"):
+def browser_review(config_path, first, *, open_browser, edit_defaults=False):
+    pdf = first.get("pdf_input")
+    if not first.get("preview_options") or (not pdf and not edit_defaults):
         raise ValueError("请通过 --pdf 绑定论文后重新预检，才能打开本地浏览器表单")
     workspace, session_id = first["workspace"], first.get("session_id")
     recovery = first["mineru"].get("reconfigure_required", False)
     mineru_needed = bool(first["mineru"].get("review_required") or recovery)
-    if not mineru_needed and first["review"]["status"] != "required":
+    if not edit_defaults and not mineru_needed and first["review"]["status"] != "required":
         raise ValueError("当前任务已经完成适用核对")
     opening_config = config_path.read_bytes()
-    first_directory = first.get("state_directory", {})
-    directory_revisions = {}
-    if first_directory.get("status") == "ready":
-        directory_revisions[os.path.normcase(first_directory["path"])] = tuple(first["mineru_revisions"])
+    opening_workspace = read_workspace(workspace)
+    first = {**first, "edit_workspace_defaults": edit_defaults}
+    marker = review_marker(config_path, first["task_id"])
+    approved_python = None
+    key = task_approval_key(first)
+    revisions = first["mineru_revisions"]
 
     def refresh(options):
-        if pdf_binding(first["pdf_input"]["pdf"]) != first["pdf_input"]:
+        if pdf and pdf_binding(pdf["pdf"]) != pdf:
             raise ValueError("任务 PDF 已变化，请新建任务配置重新预检")
-        plan = resolve(argparse.Namespace(**options, workspace=workspace, session_id=session_id, parser=False))
-        for key in ("task_id", "pdf_input"):
+        args = argparse.Namespace(**options, workspace=workspace, session_id=session_id, parser=False)
+        plan = resolve(args, task_id=first["task_id"], approved_python=approved_python)
+        for key in ("task_id", "edit_workspace_defaults"):
             plan[key] = first[key]
-        directory = plan["state_directory"]
-        if directory["status"] == "ready":
-            key = os.path.normcase(directory["path"])
-            directory_revisions.setdefault(key, tuple(plan["mineru_revisions"]))
+        if pdf:
+            plan["pdf_input"] = pdf
         plan["preview_options"] = options
         if (first["review"]["status"] == "accepted" and plan["review"]["status"] != "required"
                 and critical_values(first) == critical_values(plan)):
@@ -443,18 +467,19 @@ def browser_review(config_path, first, *, open_browser):
         return plan
 
     def preview(fields):
-        action = fields.get("workspace", "")
+        action = "save" if edit_defaults else fields.get("workspace", "")
         if action not in ("", "use", "modify", "save"):
             raise ValueError("无效的工作区核对选项")
-        options = {"state_dir": None, **first["preview_options"]}
-        directory = fields.get("state_dir", "").strip()
-        if directory:
-            options["state_dir"] = directory
-        needs_mineru_choice = mineru_needed or bool(directory)
+        options = dict(first["preview_options"])
+        edit_keys = set()
+        needs_mineru_choice = not edit_defaults and mineru_needed
         if action in ("modify", "save"):
             for key in ("python", "output_dir", "temp_dir", "memory_dir"):
+                if edit_defaults and key == "temp_dir":
+                    continue
                 if value := fields.get(key, "").strip():
                     options[key] = value
+                    edit_keys.add(key)
             render = fields.get("render", "")
             if render not in ("", "auto", "off", "custom"):
                 raise ValueError("无效的浏览器设置")
@@ -463,70 +488,116 @@ def browser_review(config_path, first, *, open_browser):
                                chrome=fields.get("chrome", "").strip() if render == "custom" else None)
                 if render == "custom" and not options["chrome"]:
                     raise ValueError("请填写浏览器路径")
+                edit_keys.add("no_render")
+                if render == "custom":
+                    edit_keys.add("chrome")
             log = fields.get("log", "")
             if log not in ("", "on", "off"):
                 raise ValueError("无效的日志设置")
             if log:
                 options["write_log"] = log == "on"
+                edit_keys.add("write_log")
             if action == "modify" and options == first["preview_options"]:
                 raise ValueError("请选择至少一项本次覆盖")
         choice = fields.get("mineru", "")
         scope = None
-        if needs_mineru_choice:
+        if needs_mineru_choice or edit_defaults:
             if choice in ("on", "off"):
-                scope = fields.get("scope")
-                if scope not in ("workspace", "session") or (scope == "session" and not session_id):
+                scope = "workspace" if edit_defaults else fields.get("scope")
+                if scope == "session" and not session_id:
+                    raise ValueError("预检未取得宿主的稳定会话 ID，无法选择「当前会话」")
+                if scope == "task" and session_id:
+                    raise ValueError("当前会话可用。若只想关闭本次任务的 MinerU，请选「本次仅本地解析」")
+                if scope not in ("workspace", "session", "task"):
                     raise ValueError("请明确选择可用的 MinerU 确认范围")
                 url = service_url(fields.get("endpoint", "")) if choice == "on" else None
                 if choice == "on" and not url:
                     raise ValueError("请确认 MinerU 服务接口")
+                if scope == "workspace" and fields.get("mineru_workspace_impact") != "confirmed":
+                    raise ValueError("请确认工作区 MinerU 变更会使已有会话的 MinerU 设置失效")
                 options.update(mineru=choice == "on", no_mineru=choice == "off", mineru_url=url)
-            elif choice in ("local", "reuse") or (recovery and choice == "retry"):
+            elif not edit_defaults and (choice == "local" or recovery and choice == "retry"):
                 options.update(mineru=False, no_mineru=choice == "local", mineru_url=None)
             elif choice:
                 raise ValueError("请选择本次适用的 MinerU 设置")
+        if edit_defaults and not (edit_keys or scope):
+            raise ValueError("请至少修改一项工作区默认设置")
         plan = refresh(options)
         if action == "" and plan["review"]["status"] == "required":
             return plan, None
         if needs_mineru_choice and not choice:
             return plan, None
-        if plan["state_directory"]["status"] == "unavailable" and (choice != "local" or action == "save"):
+        if plan["session_storage"]["status"] == "unavailable" and (scope or action == "save"):
             return plan, None
-        if scope is None and choice != "local" and plan["mineru"]["review_required"]:
+        if not edit_defaults and scope is None and choice != "local" and plan["mineru"]["review_required"]:
             return plan, None
-        return plan, (action, scope, choice == "local")
+        return plan, (action, scope, choice == "local", edit_keys)
 
     def confirm_python(plan, fields):
+        nonlocal approved_python
         if fields.get("path") != plan["config"]["PY"]["requested"]:
             raise ValueError("Python 路径已变化，请重新预览")
-        approve_pending_python(plan)
+        if plan["session_storage"]["status"] == "unavailable":
+            raise ValueError("会话确认暂不可用，请在表单选择本次使用的解释器")
+        candidate = pending_python_path(plan)
+        if not plan["pending_python"] or python_identity(candidate) != plan["pending_python"]:
+            raise ValueError("解释器自预检后已变化或无法核验，请重新预检并确认")
+        approved_python = plan["pending_python"]
         return refresh(plan["preview_options"])
 
     def finish(plan, choices):
-        action, scope, local_only = choices
-        directory = plan["state_directory"]["path"]
-        revisions = directory_revisions.get(os.path.normcase(directory))
-        lock = (nullcontext() if local_only else
-                lock_mineru_settings(workspace, session_id, revisions, directory=directory))
+        action, scope, local_only, edit_keys = choices
+        storage_available = plan["session_storage"]["status"] == "ready"
+        lock = lock_mineru_settings(workspace, key, revisions) if storage_available else nullcontext()
         with lock:
             review_session.check()
             if config_path.read_bytes() != opening_config:
                 raise StaleReviewError("任务配置已变化，请重新发起任务")
-            if pdf_binding(plan["pdf_input"]["pdf"]) != plan["pdf_input"]:
+            if read_workspace(workspace) != opening_workspace:
+                raise StaleReviewError("工作区设置已被更新，请重新发起核对")
+            if pdf and pdf_binding(pdf["pdf"]) != pdf:
                 raise StaleReviewError("任务 PDF 已变化，请重新预检")
-            review_session.check()
-            if action:
-                save_workspace_review(plan, "save" if action == "save" else "use")
+            saved = deepcopy(plan)
+            paths = saved["placeholders"]
+            require_workspace_python_approval(saved, approved_python=approved_python)
+            records = {}
+            mineru_updates = None
+            if scope == "workspace":
+                mineru_updates = {"mineru_enabled": saved["mineru"]["requested"],
+                                  "mineru_revision": uuid.uuid4().hex}
+                if mineru_updates["mineru_enabled"]:
+                    mineru_updates["mineru_url"] = saved["mineru"]["url"]
+            preferences = mineru_defaults({**opening_workspace["defaults"], **(mineru_updates or {})})
+            if edit_defaults:
+                values = {"python": paths["PY"], "chrome": paths["CHROME"], "no_render": saved["render_disabled"],
+                          "output_dir": paths["OUTPUT_DIR"], "memory_dir": paths["MEMORY_DIR"],
+                          "write_log": saved["write_log"]}
+                updates = {field: values[field] for field in edit_keys}
+            else:
+                updates = None
+            if approved_python is not None or action == "save" and (updates is None or "python" in updates):
+                approve_python(workspace, saved["python_identity"], paths["PY"], key, write=records.__setitem__)
+            if action or mineru_updates:
+                accept_review(saved, "save" if action == "save" else "use", updates=updates,
+                              mineru_updates=mineru_updates, write=records.__setitem__)
             if scope:
-                save_mineru_choice(plan, scope)
-                plan["mineru_revisions"] = list(mineru_context(workspace, session_id, directory=directory)[1])
+                save_mineru_choice(saved, preferences, write=records.__setitem__)
+                saved["mineru_revisions"] = [preferences, saved["mineru"]["policy"]["revision"]]
             elif local_only:
-                plan["mineru"].update(review_required=False, local_only=True)
-            write_json(config_path, plan)
+                saved["mineru"].update(review_required=False, local_only=True)
+            if recovery and saved["mineru"]["enabled"] and saved["mineru"]["url"] == first["mineru"]["url"]:
+                saved["mineru_retry"] = {"url": first["mineru"]["url"],
+                                         "attempt_id": first["mineru"].get("attempt_id")}
+            saved.pop("edit_workspace_defaults", None)
+            records[config_path] = saved
+            records[marker] = {"status": "confirmed", "reason": ""}
+            write_json_batch(records, check=review_session.check)
+            plan.clear()
+            plan.update(saved)
         return plan
 
     review_session = ReviewSession(first, preview, confirm_python, finish, describe=summary_rows)
-    serve_review(review_session, review_marker(config_path, first["task_id"]), open_browser=open_browser)
+    serve_review(review_session, marker, open_browser=open_browser, confirmed_marker_written=True)
 
 
 def run_config(payload, state_path, command):
@@ -537,11 +608,13 @@ def run_config(payload, state_path, command):
     env = os.environ.copy()
     paths = payload["placeholders"]
     require_execution_config(payload)
+    if payload["mineru"].get("reconfigure_required"):
+        raise ValueError("MinerU 接口不可用；请先通过 --review-form 选择恢复方式")
+    if payload["mineru"].get("retry_pending") and name != "mineru_parse.py":
+        raise ValueError("请先按表单已确认的选择重试 MinerU")
     env["PAPER_READER_PYTHON"] = paths["PY"]
     env["TMP"] = env["TEMP"] = env["TMPDIR"] = paths["TMP"]
     env["PYTHONUTF8"] = "1"
-    if directory := payload.get("state_directory", {}).get("path"):
-        env["PAPER_READER_STATE_DIR"] = directory
     if payload["write_log"]:
         env["PAPER_READER_MEMORY_DIR"] = paths["MEMORY_DIR"]
     else:
@@ -563,13 +636,20 @@ def run_config(payload, state_path, command):
         env["PAPER_READER_MINERU_URL_SOURCE"] = state["source"]
         env["PAPER_READER_MINERU_APPROVAL"] = json.dumps(approval)
     if name == "verify_render.py":
+        if payload["render_disabled"]:
+            print("Paper-Reader 渲染跳过：当前任务配置已关闭渲染校验", file=sys.stderr)
+            return 3
         if not payload["status"]["render_check_available"]:
             raise ValueError("当前任务配置的渲染环境未就绪")
-        if any(arg.split("=", 1)[0] == "--chrome" for arg in script_args):
+        render_options = {arg.split("=", 1)[0] for arg in script_args}
+        if "--chrome" in render_options:
             raise ValueError("浏览器由任务配置提供")
+        if "--viewports" in render_options:
+            raise ValueError("任务渲染校验须使用默认的三个视口")
         if not Path(paths["CHROME"]).is_file():
             raise ValueError("任务配置中的浏览器已不存在")
         env["CHROME_PATH"] = paths["CHROME"]
+        script_args = ["--chrome", paths["CHROME"], *script_args]
     return subprocess.run([paths["PY"], "-B", str(script), *script_args], env=env).returncode
 
 
@@ -587,8 +667,7 @@ def require_current_mineru_policy(payload):
     policy = state.get("policy")
     if not policy:
         raise ValueError("旧版单 PDF 确认不能用于新入口，请通过 --review-form 确认适用范围")
-    current = effective_mineru_policy(payload["workspace"], payload.get("session_id"),
-                                      directory=payload.get("state_directory", {}).get("path"))
+    current, _ = mineru_context(payload["workspace"], task_approval_key(payload))
     if policy != current or not policy["enabled"] or policy["url"] != state["url"]:
         raise ValueError("MinerU 确认已变化，请重新预检")
     return current
@@ -604,8 +683,7 @@ def main(argv=None):
     ap.add_argument("--json", action="store_true", help="输出结构化配置与实际状态")
     ap.add_argument("--pretty", action="store_true", help="JSON 缩进输出")
     ap.add_argument("--workspace", type=Path, help="本次工作区根目录，默认当前工作目录")
-    ap.add_argument("--session-id", help="宿主当前会话的稳定标识")
-    ap.add_argument("--state-dir", help="本次使用的工作区外宿主状态目录")
+    ap.add_argument("--session-id", help="宿主当前会话的稳定标识；论文预检在 Codex 可回退到 CODEX_THREAD_ID")
     ap.add_argument("--pdf", type=Path, help="绑定用户交给本次任务解析的 PDF")
     ap.add_argument("--python", help="本次 Python 解释器")
     browser = ap.add_mutually_exclusive_group()
@@ -628,29 +706,36 @@ def main(argv=None):
     mode.add_argument("--use-config", type=Path, help="读取已保存的本次配置与实际状态")
     actions = ap.add_mutually_exclusive_group()
     actions.add_argument("--review", choices=("use", "save"), help="记录用户选择使用当前配置或保存为工作区默认")
-    actions.add_argument("--approve-python", action="store_true", help="确认预检中的工作区默认 Python 路径后允许重新预检")
+    actions.add_argument("--approve-python", action="store_true", help=argparse.SUPPRESS)
     actions.add_argument("--approve-mineru", type=Path, metavar="PDF", help=argparse.SUPPRESS)
     actions.add_argument("--confirm-mineru", choices=("session", "workspace"), help=argparse.SUPPRESS)
     actions.add_argument("--review-form", action="store_true", help="等待本地浏览器表单完成核对")
+    actions.add_argument("--edit-workspace-defaults", action="store_true", help="在本地浏览器编辑工作区默认配置")
     actions.add_argument("--summary", action="store_true", help="展示最终生效配置的用户可见摘要")
     ap.add_argument("--form-no-open", action="store_true", help="输出表单链接，由宿主打开浏览器")
     actions.add_argument("--run", nargs=argparse.REMAINDER, help="用已保存配置执行 SCRIPT [ARGS...]")
     args = ap.parse_args(argv)
 
+    if args.session_id is not None:
+        args.session_id = args.session_id.strip()
+        if not args.session_id:
+            ap.error("--session-id 须为非空的稳定会话 ID")
+
     if (args.run is not None or args.review or args.approve_python
-            or args.approve_mineru or args.confirm_mineru or args.review_form or args.summary) and not args.use_config:
+            or args.approve_mineru or args.confirm_mineru or args.review_form
+            or args.edit_workspace_defaults or args.summary) and not args.use_config:
         ap.error("核对与运行操作须与 --use-config 一起使用")
     if args.summary and args.json:
         ap.error("--summary 输出用户可见文本，请单独调用")
-    if args.form_no_open and not args.review_form:
-        ap.error("--form-no-open 须与 --review-form 一起使用")
+    if args.form_no_open and not (args.review_form or args.edit_workspace_defaults):
+        ap.error("--form-no-open 须与浏览器表单操作一起使用")
     if args.run == []:
         ap.error("--run 须提供脚本名")
     if args.save_config and args.parser:
         ap.error("任务预检不联网；工作区与 MinerU 核对通过后再经任务入口探活")
     try:
         if args.use_config:
-            if (args.workspace or args.session_id or args.state_dir or args.pdf or args.python or args.chrome
+            if (args.workspace or args.pdf or args.python or args.chrome
                     or args.no_render or args.render or args.temp_dir
                     or args.output_dir or args.memory_dir or args.write_log is not None or args.mineru
                     or args.no_mineru or args.mineru_url or args.parser):
@@ -658,27 +743,26 @@ def main(argv=None):
             payload, state_path = load_config(args.use_config)
             if payload["schema"] != TASK_SCHEMA:
                 raise ValueError("旧任务配置请重跑预检，再核对当前工作区")
+            active_session = args.session_id or os.environ.get("CODEX_THREAD_ID", "").strip() or None
+            if (payload.get("session_id") != active_session
+                    or payload.get("codex_thread_id") != os.environ.get("CODEX_THREAD_ID", "").strip()):
+                raise ValueError("任务配置不属于当前会话，请重新预检")
             if args.confirm_mineru or args.approve_mineru:
                 raise ValueError("MinerU 确认只能通过 --review-form 完成")
             marker = review_marker(args.use_config.resolve(), payload["task_id"])
-            if args.run or args.review or args.approve_python or args.review_form or args.summary:
+            if args.run or args.review or args.approve_python or args.review_form or args.edit_workspace_defaults or args.summary:
                 if marker_is_pending(marker):
                     raise ValueError("此前的表单未完成或已终止，请使用新的任务配置文件")
-            if args.review_form:
+            if args.review_form or args.edit_workspace_defaults:
                 show_saved_status(payload, args.use_config.resolve(), state_path)
-                browser_review(args.use_config.resolve(), payload, open_browser=not args.form_no_open)
+                browser_review(args.use_config.resolve(), payload, open_browser=not args.form_no_open,
+                               edit_defaults=args.edit_workspace_defaults)
                 payload, state_path = load_config(args.use_config)
             if args.run:
+                show_saved_status(payload, args.use_config.resolve(), state_path)
                 return run_config(payload, state_path, args.run)
             if args.approve_python:
-                if payload.get("pdf_input"):
-                    raise ValueError("请在 --review-form 的本地浏览器表单确认 Python")
-                approve_pending_python(payload)
-                if args.json:
-                    print(json.dumps({"python_confirmed": True, "refresh_required": True}))
-                else:
-                    print("已记录工作区默认 Python 的确认，请重新预检以查看版本和依赖")
-                return 0
+                raise ValueError("请在本地浏览器表单确认工作区默认 Python")
             if args.review:
                 if payload.get("pdf_input"):
                     raise ValueError("请在 --review-form 的本地浏览器表单完成工作区核对")
@@ -693,18 +777,24 @@ def main(argv=None):
                 return 0
         else:
             previous = load_config(args.save_config)[0] if args.save_config and args.save_config.is_file() else None
-            if previous and not args.state_dir:
-                args.state_dir = previous.get("preview_options", {}).get("state_dir")
-            payload = resolve(args)
+            previous_input = (previous or {}).get("pdf_input")
+            if args.session_id is None:
+                args.session_id = os.environ.get("CODEX_THREAD_ID", "").strip() or None
+            if previous and previous["schema"] != TASK_SCHEMA:
+                raise ValueError("旧任务配置请使用新的配置文件重新预检")
+            task_id = None
             if args.save_config:
-                if previous and previous.get("workspace", payload["workspace"]) != payload["workspace"]:
+                task_id = previous["task_id"] if previous else uuid.uuid4().hex
+            payload = resolve(args, task_id=task_id)
+            if args.save_config:
+                if previous and previous["workspace"] != payload["workspace"]:
                     raise ValueError("配置文件属于其他工作区，请使用新的任务配置文件")
-                if previous and previous.get("session_id") != payload["session_id"]:
+                if previous and (previous.get("session_id") != payload["session_id"]
+                                 or previous.get("codex_thread_id") != payload["codex_thread_id"]):
                     raise ValueError("配置文件属于其他会话，请使用新的任务配置文件")
-                payload["task_id"] = previous["task_id"] if previous else uuid.uuid4().hex
+                payload["task_id"] = task_id
                 if previous and marker_is_pending(review_marker(args.save_config.resolve(), payload["task_id"])):
                     raise ValueError("此前的表单未完成或已终止，请使用新的任务配置文件")
-                previous_input = (previous or {}).get("pdf_input")
                 if args.pdf or previous_input:
                     payload["pdf_input"] = pdf_binding(args.pdf or previous_input["pdf"])
                     if previous_input and payload["pdf_input"] != previous_input:

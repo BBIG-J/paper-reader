@@ -17,10 +17,14 @@
 
 退出码：0 成功 / 2 参数或路径错误 / 3 无可注入标题（已跳过）
 """
-import io
 import os
 import re
 import sys
+from collections import Counter
+from html import unescape
+from pathlib import Path
+
+from check_evidence import DOM, Node, classes
 
 CSS_START = '/* PR-TOC:START */'
 CSS_END = '/* PR-TOC:END */'
@@ -28,6 +32,69 @@ HTML_START = '<!-- PR-TOC:START -->'
 HTML_END = '<!-- PR-TOC:END -->'
 JS_START = '/* PR-TOC:JS:START */'
 JS_END = '/* PR-TOC:JS:END */'
+TOC_MODE_ATTR = 'data-toc-mode'
+FULL_MODE = 'full'
+COMPACT_MODE = 'h2-only'
+TOP_LEVEL_COUNT = 3
+
+
+def toc_heading(tag, tokens, mode):
+    return (tag == 'h2' and 'sec-title' in tokens
+            or mode == FULL_MODE and tag == 'h3' and 'sub' in tokens)
+
+
+def inspect_toc(html, *, required=False):
+    """Check the same directory structure in source HTML and rendered DOM."""
+    parser = DOM()
+    parser.feed(html)
+    parser.close()
+    ids = Counter()
+    headings = []
+    navs = []
+
+    def walk(node, section_id=None, links=None):
+        tokens = classes(node)
+        node_id = node.attrs.get('id')
+        if node_id:
+            ids[node_id] += 1
+        if node.tag == 'section':
+            section_id = node_id
+        if 'toc' in tokens:
+            links = []
+            navs.append((node.attrs.get(TOC_MODE_ATTR, FULL_MODE), links))
+        if links is None:
+            if toc_heading(node.tag, tokens, FULL_MODE):
+                heading_targets = {node_id} if node_id else set()
+                if node.tag == 'h2' and section_id:
+                    heading_targets.add(section_id)
+                headings.append((node.tag, tokens, heading_targets))
+        elif node.tag == 'a':
+            links.append(node.attrs.get('href') or '')
+        for child in node.children:
+            if isinstance(child, Node):
+                walk(child, section_id, links)
+
+    walk(parser.root)
+    mode, links = navs[0] if navs else (FULL_MODE, [])
+    targets = [anchors for tag, tokens, anchors in headings if toc_heading(tag, tokens, mode)]
+    problems = []
+    if not navs:
+        if required or len(targets) >= TOP_LEVEL_COUNT:
+            problems.append('missing .toc')
+    else:
+        if len(navs) != 1:
+            problems.append('expected one .toc')
+        if mode not in (FULL_MODE, COMPACT_MODE):
+            problems.append('unknown TOC mode: %s' % mode)
+        if mode == COMPACT_MODE and len(targets) != TOP_LEVEL_COUNT:
+            problems.append('h2-only requires exactly %d main sections' % TOP_LEVEL_COUNT)
+        anchors = [href[1:] for href in links if href.startswith('#') and href != '#']
+        if (not targets or len(anchors) != len(links) or len(anchors) != len(targets)
+                or any(anchor not in choices for anchor, choices in zip(anchors, targets))):
+            problems.append('TOC links must match the selected headings in order')
+        if len(set(anchors)) != len(anchors) or any(ids[anchor] != 1 for anchor in anchors):
+            problems.append('TOC heading targets must have unique ids')
+    return mode, len(targets), len(links), problems
 
 CSS = """@S@
 /* 左侧竖栏（>=961px）：.wrap 变两列栅格，目录占第 1 列并纵向 sticky；
@@ -133,17 +200,17 @@ def label_of(text, limit=14):
     return text if len(text) <= limit else text[:limit].rstrip() + '…'
 
 
-def collect(head, body, h2_only=False):
-    """按 DOM 顺序收集 (id, 编号, 文本, 层级)，并就地补 id。"""
+def collect(body, mode=FULL_MODE):
+    """收集符合目录模式的标题和源位置。"""
     items = []
     pattern = re.compile(
-        r'<(?P<tag>h2|h3)(?P<attr>[^>]*class="(?P<cls>[^"]*)"[^>]*)>(?P<inner>.*?)</(?P=tag)>',
-        re.S)
+        r'<(?P<tag>h2|h3)\b(?P<attr>[^>]*?)>(?P<inner>.*?)</(?P=tag)>',
+        re.S | re.I)
     for m in pattern.finditer(body):
-        cls = m.group('cls')
-        if 'sec-title' not in cls and 'sub' not in cls:
-            continue
-        if h2_only and m.group('tag') != 'h2':
+        start = DOM()
+        start.feed('<%s%s>' % (m.group('tag'), m.group('attr')))
+        tag = m.group('tag').lower()
+        if not toc_heading(tag, classes(start.root.children[0]), mode):
             continue
         inner = m.group('inner')
         num = ''
@@ -162,8 +229,8 @@ def collect(head, body, h2_only=False):
         label_src = re.split(r'\s*[—–]{1,2}\s*', body_text)[0].strip().rstrip('：:，,。.').strip()
         label_src = label_src or body_text
         text = label_of(label_src)
-        items.append({'tag': m.group('tag'), 'attr': m.group('attr'),
-                      'inner': inner, 'num': num, 'text': text, 'full': body_text})
+        items.append({'tag': tag, 'attr': m.group('attr'), 'start': m.start(), 'insert_id': m.end('attr'),
+                      'num': num, 'text': text, 'full': body_text})
     return items
 
 
@@ -174,20 +241,21 @@ def ensure_ids(html, items):
     这样锚点滚到 section 顶端、scroll-margin-top 生效，且不重复造 id。
     """
     sec_ids = {}
-    for m in re.finditer(r'<section id="([^"]+)"[^>]*>(.*?)</section>', html, re.S):
-        h = re.search(r'<h2[^>]*class="[^"]*sec-title[^"]*"[^>]*>(.*?)</h2>', m.group(2), re.S)
-        if h:
-            sec_ids[h.group(1).strip()] = m.group(1)
+    id_attr = re.compile(r'\s+id\s*=\s*(["\'])(.*?)\1', re.I)
+    for m in re.finditer(r'<section\b([^>]*)>(.*?)</section>', html, re.S | re.I):
+        section_id = id_attr.search(m.group(1))
+        if section_id and (headings := collect(m.group(2), mode=COMPACT_MODE)):
+            sec_ids[m.start(2) + headings[0]['start']] = unescape(section_id.group(2))
 
     ids = []
-    used = set(re.findall(r'\bid="([^"]+)"', html))
+    insertions = []
+    used = {unescape(m.group(2)) for m in id_attr.finditer(html)}
     for idx, it in enumerate(items, 1):
-        m = re.search(r'\bid="([^"]+)"', it['attr'])
+        m = id_attr.search(it['attr'])
         if m:
-            new_id = m.group(1)
-        elif it['inner'].strip() in sec_ids:
-            ids.append(sec_ids[it['inner'].strip()])
-            continue
+            new_id = unescape(m.group(2))
+        elif it['tag'] == 'h2' and it['start'] in sec_ids:
+            new_id = sec_ids[it['start']]
         else:
             base = ('sec-' + it['num'].replace('.', '')) if it['num'] else ('sec-h%d' % idx)
             new_id, k = base, 2
@@ -195,12 +263,10 @@ def ensure_ids(html, items):
                 new_id = '%s-%d' % (base, k)
                 k += 1
             used.add(new_id)
-            old = it['inner']
-            html = html.replace(
-                '<%s%s>%s</%s>' % (it['tag'], it['attr'], old, it['tag']),
-                '<%s%s id="%s">%s</%s>' % (it['tag'], it['attr'], new_id, old, it['tag']),
-                1)
+            insertions.append((it['insert_id'], new_id))
         ids.append(new_id)
+    for offset, new_id in reversed(insertions):
+        html = html[:offset] + ' id="%s"' % new_id + html[offset:]
     return html, ids
 
 
@@ -210,14 +276,14 @@ def esc(s):
              .replace('>', '&gt;').replace('"', '&quot;'))
 
 
-def build_nav(items, ids):
+def build_nav(items, ids, mode):
     lis = []
     for it, i in zip(items, ids):
         num = '<span class="tn">%s</span>' % it['num'] if it['num'] else ''
         lis.append('<li><a href="#%s" title="%s">%s%s</a></li>'
-                   % (i, esc(it.get('full') or it['text']), num, esc(it['text'])))
-    return ('%s\n<nav class="toc" aria-label="页内导航">\n<ol>\n%s\n</ol>\n</nav>\n%s'
-            % (HTML_START, '\n'.join(lis), HTML_END))
+                   % (esc(i), esc(it.get('full') or it['text']), num, esc(it['text'])))
+    return ('%s\n<nav class="toc" %s="%s" aria-label="页内导航">\n<ol>\n%s\n</ol>\n</nav>\n%s'
+            % (HTML_START, TOC_MODE_ATTR, mode, '\n'.join(lis), HTML_END))
 
 
 def remove_block(html, start, end):
@@ -227,7 +293,8 @@ def remove_block(html, start, end):
 
 
 def process(path, dry=False, min_items=3, remove=False, h2_only=False):
-    html = io.open(path, encoding='utf-8').read()
+    path = Path(path)
+    html = path.read_text(encoding='utf-8')
     orig_len = len(html)
 
     if remove:
@@ -238,7 +305,7 @@ def process(path, dry=False, min_items=3, remove=False, h2_only=False):
         # 剥离注入时新增的 id（本脚本只用 sec- 前缀，存量 44 篇实测该前缀命中 0 次）
         html = re.sub(r'\s+id="sec-[0-9A-Za-z_-]+"', '', html)
         if not dry:
-            io.open(path, 'w', encoding='utf-8').write(html)
+            path.write_text(html, encoding='utf-8')
         print('REMOVED  %s  (%+d B)' % (os.path.basename(path), len(html) - orig_len))
         return 0
 
@@ -248,15 +315,17 @@ def process(path, dry=False, min_items=3, remove=False, h2_only=False):
     html = re.sub(r'\n?<script>\s*</script>', '', html)
     html = re.sub(r'\n{3,}', '\n\n', html)
 
-    body_m = re.search(r'<div class="wrap">(.*)</div>\s*</body>', html, re.S)
-    scope = body_m.group(1) if body_m else html
-    items = collect(html, scope, h2_only=h2_only)
+    mode = COMPACT_MODE if h2_only else FULL_MODE
+    items = collect(html, mode)
+    if h2_only and len(items) != TOP_LEVEL_COUNT:
+        print('ERROR    %s  三大区目录需要恰好 %d 个大区标题' % (os.path.basename(path), TOP_LEVEL_COUNT))
+        return 2
     if len(items) < min_items:
         print('SKIP     %s  标题仅 %d 条（< %d）' % (os.path.basename(path), len(items), min_items))
         return 3
 
     html, ids = ensure_ids(html, items)
-    nav = build_nav(items, ids)
+    nav = build_nav(items, ids, mode)
 
     if '</style>' not in html:
         print('ERROR    %s  缺少 </style>' % os.path.basename(path))
@@ -276,10 +345,14 @@ def process(path, dry=False, min_items=3, remove=False, h2_only=False):
         return 2
     html = html[:pos] + nav + html[pos:]
 
-    html = html.replace('</body>', JS + '\n</body>', 1)
+    html = re.sub(r'\n?</body>', lambda _: '\n' + JS + '\n</body>', html, count=1)
 
+    _, _, _, problems = inspect_toc(html, required=True)
+    if problems:
+        print('ERROR    %s  %s' % (os.path.basename(path), '; '.join(problems)))
+        return 2
     if not dry:
-        io.open(path, 'w', encoding='utf-8').write(html)
+        path.write_text(html, encoding='utf-8')
     print('%-8s %s  %d 条 / %+d B' % ('DRY-RUN' if dry else 'OK',
                                       os.path.basename(path), len(items), len(html) - orig_len))
     for it, i in zip(items, ids):

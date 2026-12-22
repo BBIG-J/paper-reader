@@ -1,46 +1,12 @@
-# 论文分析与页面结构
+# 摘要页面结构与样式
 
 > 本文件是 paper-reader 的按需参考；主流程见 `SKILL.md`。
 
-### Step 2: Analyze paper content
+内容字段与图文映射见[内容分析](content.md)，数字和结论标记见[证据台账](evidence.md)。
 
-Extract the following items for the visual abstract:
-- Title (English + Chinese translation)
-- Authors, affiliations, corresponding authors
-- Journal / venue, year, volume, DOI, publication date
-  - **IF 必须取最新 JCR 年度，且多源交叉验证**（≥3 个独立来源一致才写入页面）。
-    单一聚合站会把上一年的值标成当前年度（实测 journalsimpactfactors 把 Joule 35.4 标为「2025 metric year」，
-    而 ablesci / goingpub / ooir / mdwiki / 图书馆公告 5 源一致给出 **37.1（2025 JCR，2026-06 发布）**）。
-    页面徽章写 `IF <最新值>（<JCR 年度>，Q1，<学科> <排名>）`，必要时在正文补一句「上一年度 <旧值>」。
-- TL;DR: one-sentence summary of the problem, method, and key result
-- Research problem / motivation (core pain points)
-- Experimental methods (battery test protocol, dataset, train/test split)
-- Innovative method framework (data analysis, modeling, ML/DL architecture, novel algorithms, mechanisms)
-- Key results with numbers (RMSE, MAPE, R², improvement percentages, etc.) and original figure/table references (e.g. Fig. 5, Table 4)
-- Conclusions
-- Contributions (3–5 bullet points)
-- Limitations & future work (2–4 bullet points)
-- Citation string
+## 页面导航
 
-Keep numbers faithful to the paper. If an exact value is not available, approximate or use the stated improvement percentage rather than inventing raw values.
-
-### Step 3: Match figures to key conclusions and metrics
-
-This is the core design rule. **Match each cropped figure to a specific key conclusion or core metric — never insert a figure where there is no genuine connection.**
-
-1. Re-read the key conclusions and core metrics from Step 2. Identify which claims would benefit from visual support.
-2. Review each `figure_crop` entry in `extraction_summary.json` (use `page_N_full.png` for context). Ask: "Does this figure substantiate a specific conclusion or metric?"
-3. Map each included figure to its conclusion/metric, then write a caption that states:
-   - a **label chip** (图N / Fig.N) if the figure number was captured
-   - a **detailed explanation** of how it substantiates the conclusion/metric（用户明确要求：**无需标注原文来源/章节位置**，但必须对图表所支撑的结果或结论给出详细说明，措辞用「支撑的结论：」「图表展示：」「装置说明：」等引导词开头）
-4. Skip figures that cannot be mapped to any conclusion or metric — do not force inclusion.
-5. All image paths use relative notation: `figures/xxx.png`.
-
-**图文顺序（用户明确要求）**：关键结果（3.4）必须遵循**「先图/表、后结论」**——先放裁切图/表格，再放一个 `<div class="conclusion">`（带「结论」标签的强调块）给出结论文字。
-
-#### 页面导航（TOC，2026-11-03 新增；缺失 = P1，遮挡标题 = P0）
-
-本页固定有 8 个落点（三大区 + 3.1–3.5），而实测 44 篇的字符数中位 **5.7 万**、最长 **11.9 万**（≈1.8 万像素高）。
+正文包含三大区和 3.1–3.5。默认目录有 8 个落点，也可使用仅列三大区的模式。
 **长页面没有页内导航 = 交付缺陷**，每篇都必须带一条目录。
 
 **形态：桌面左侧竖栏 + 窄屏顶部横条**（2026-11-03 按用户要求由「只做横条」改为左侧竖栏）：
@@ -56,28 +22,23 @@ This is the core design rule. **Match each cropped figure to a specific key conc
 | 项 | 规定 |
 |---|---|
 | DOM 位置 | `.wrap` 的**第一个子元素**（栅格第 1 列），masthead 与全部 section 排在第 2 列。sticky 从首屏起生效。**不要放到 masthead 之后**——masthead 实测高 526–968px，放后面在 900×650 / 768×700 / 420×700 三种常见窗口一进来就看不见目录（2026-11-03 用户实测反馈） |
-| 条目来源 | 只扫 `<h2 class="sec-title">` 与 `<h3 class="sub">`；**不扫 `<h4>`、不扫 SVG 里的 `<text>`**（会捞进节点标签）；按 DOM 顺序，不重排 |
+| 条目来源 | `full` 按 DOM 顺序收录 `h2.sec-title` 和 `h3.sub`，`h2-only` 按同一顺序只收录三个 `h2.sec-title`。正文子节保留。 |
 | 条目文本 | 去掉 `<small>`（英文副题）与 `<span class="en">`；**先去编号再计长**——编号不占 14 字预算（2026-11-03 实测：`1研究内容一句话 & 核心指标` 被按 15 字判超长、误加 `…`，实为 14 字恰好不截）；遇 `——` 截断；超 14 字加 `…`；**`title` 写编号之后的完整标题（含 `——` 后副题），不是截断结果**，否则悬停与标签同样长、等于没有 tooltip |
-| 锚点 id | 优先**复用父 `<section id>`**（如 `overview` / `core` / `s31`）；缺失时按章节号生成 `sec-31`；**已有 id 一律不覆盖**；同名冲突依次加 `-2`、`-3` |
+| 锚点 id | 先复用标题自己的 id，`h2` 没有 id 时可复用所在的 `<section id>`。仍缺失时按章节号生成，如 `sec-31`；同名冲突依次加 `-2`、`-3`。 |
 | 遮挡防护 | 由注入脚本自动加 `scroll-margin-top`：窄屏横条为 **58px**，桌面侧栏（≥961px）为 **22px**。不要手工改成全局固定值；缺它标题会被目录条压住 |
 | 无 JS 可用 | 目录本身是原生 `<a href="#id">`；JS 只做 `aria-current` 高亮 + 窄屏自动居中，**删掉 `<script>` 后仍可点击跳转** |
 | 打印 | `@media print{.toc{display:none}}` |
 | z-index | 固定 `50`：高于 section 卡片，低于任何浮层 |
 
-**一条命令注入**（幂等，三块用 `PR-TOC` 标记包裹，重跑=替换而非叠加）：
+**注入目录**：沿用[交付校验流程](validation.md)中的任务入口。脚本通过 `PR-TOC` 标记定位旧目录，重复运行会替换旧内容。
 
-```bash
-python scripts/inject_toc.py <html路径>            # 注入 / 重建
-python scripts/inject_toc.py <html路径> --dry-run   # 只列条目，不写盘
-python scripts/inject_toc.py <html路径> --h2-only   # 条目 >10 时降级为三大区
-python scripts/inject_toc.py <html路径> --remove    # 整体移除
-```
+`--dry-run` 预览条目，`--h2-only` 生成三大区目录，`--remove` 移除已注入的目录。生成器在 `.toc` 上写入 `data-toc-mode`，L2 和渲染按同一模式核对链接顺序及唯一锚点。旧目录缺少模式标记时按 `full` 校验；旧三大区目录用 `--h2-only` 重新注入。
 
 **产物形态（脚本原样输出，不要手写）**：
 
 ```html
 <!-- PR-TOC:START -->
-<nav class="toc" aria-label="页内导航">
+<nav class="toc" data-toc-mode="full" aria-label="页内导航">
 <ol>
 <li><a href="#overview" title="研究内容一句话 &amp; 核心指标"><span class="tn">1</span>研究内容一句话 &amp; 核心指标</a></li>
 <li><a href="#sec-31" title="研究背景"><span class="tn">3.1</span>研究背景</a></li>
@@ -88,7 +49,7 @@ python scripts/inject_toc.py <html路径> --remove    # 整体移除
 
 **四条硬边界**：
 
-1. **标题少于 3 条不注入**——短页面加目录反而添乱；脚本自动跳过并返回 `exit=3`，不要当成失败。
+1. 独立运行时，默认模式不足 3 个标题会跳过注入（退出码 3）。正式摘要必须有目录，遇到跳过时先补齐可识别的标题。
 2. **不要让 masthead 也 sticky**。目录条已吸顶，头图再吸顶会吃掉近 300px 视口，三视口必破。
 3. **`.toc ol` 必须自带 `overflow-x:auto`**，`li{flex:0 0 auto}` + `a{white-space:nowrap}`。
    目录一旦把文档撑出横向滚动，L2 第 18 项（三视口溢出）直接 P0 FAIL。
@@ -102,73 +63,25 @@ python scripts/inject_toc.py <html路径> --remove    # 整体移除
    实测 5 节错 4 节（滚到 3.3 却高亮 3.2）。改为 `scroll` + `requestAnimationFrame` 节流，
    取 DOM 顺序中**最后一个 `top ≤ 120`** 的落点；无 JS 时目录仍可点，只是没有高亮。
 
-**柱状图/条形图的标签↔数值配对（易错）**：PDF 文本提取顺序常被栏、图、文本框打乱，
-直接按"出现顺序"把标签和数值配对会配错（实测把「Small agents 8.7」误配成「无 y,z 预测 8.7」）。
-**必须按坐标配对**：用 `page.get_text('dict')` 取出每个 span 的 `bbox`，
-把标签行与数值行按 `y` 就近配对（同一条形的标签与数值 `y` 相差 < 2pt）。
-判据自校验：配对结果应大致单调（递减/递增），且与正文的文字描述一致。
-
 ### Step 4: Design HTML structure
 
 **页面结构规范（必须遵循，用户明确要求）**——单文件 HTML 按以下**三个**大区组织，分区之间用独立标题带分隔：
 
-> **不再生成「引用格式」区（2026-10-24 用户明确要求，长期生效）**：不写 BibTeX 代码块、不写标准引用串、
-> 不附 GB/T 7714 / APA / MLA / Chicago / IEEE / Vancouver 对照表、不放复制按钮。
-> 引用串只在对话回复里给，不写进 HTML；页脚可保留 DOI / 代码链接的 pill。
-> 校验时 L2 也不再检查引用区（原第 4 区相关项全部跳过）。
+1. **论文信息总览**放在首个大区。使用文献信息、关键词和关键指标卡。
+2. **核心工作概述**用独立卡片呈现一句话概括。
+3. **流程化拆解区**含五个独立子节，编号为 3.1–3.5，使用中英双语标题。
+   - **3.1 研究背景**可放相关原图。
+   - **3.2 实验方法**可放装置图、流程图或综述的证据链汇总表。
+   - **3.3 创新方法框架**放置自绘 SVG。可补充原论文的相关裁图，绘制遵循 [SVG 规则](svg-rules.md#完整性要求最常见的失败点)。
+   - **3.4 关键结果**先放已核对的图或表，再放对应的结论说明。没有可用图表时用文字 KPI 卡。结论容器遵循[证据标记](evidence.md#页面标记)。
+   - **3.5 贡献与局限性**采用双栏对照布局。
 
-1. **论文信息总览**：期刊名称 + 影响因子 + 接收/录用/在线时间 + 作者 + 机构 + DOI；关键词标签 + 细分领域；核心研究内容一句话 + 先进性能指标卡片（用数字/指标做 KPI 小卡）。
-2. **核心工作概述**：独立卡片，用**一句话**精炼描述核心工作。
-3. **流程化拆解区**：严格按以下 5 个子节做结构化总结，每节编号 `3.1`–`3.5`、中英双语标题、独立卡片：
-   - **3.1 研究背景** — 凝练核心痛点问题（原文有物理/背景图可裁切至本节）
-   - **3.2 实验方法** — 电池测试方案、ML 训练/测试方案等（原文有装置/流程图可裁切至本节）。
-     **综述类论文**：本节改写为「研究方法：文献检索与筛选 → 纳入/排除准则 → 变量提取 → 效应量定义」，
-     并给出证据链汇总表（原文 Table 1–N 各覆盖什么主题），代替"实验方案"
-   - **3.3 创新方法框架** — 数据分析/建模/ML-DL 架构/创新算法/新颖发现；**自绘 SVG 流程或架构图说明**，原文有相关图可裁切补充。
-     **画法按论文类型二选一**：实验 / 机理类走下方「3.3 展开」的 **A**，数据驱动 / ML 建模类走 **B**，两套模板不可互换
-   - **3.4 关键结果** — 通过裁切引用原文结果图/表，**遵循「先图/表、后结论」顺序**（图/表在前，结论强调块在后），**确保每个论点都有图表支撑**
-   - **3.5 贡献与局限性** — 双栏对照
-4. ~~**引用格式**~~ —— **已取消，不要生成**。保留本节仅为历史记录：若哪天用户要求恢复，
-   写法是「标准引用串 + BibTeX 代码块 + 一键复制按钮（各自独立 `<pre id>` + `data-target` 按钮）+ 6–8 行格式对照表」；
-   注意 Springer Nature 的 Nat. Commun. 官方 BibTeX 含 `number = {1}`、`publisher = {Nature Portfolio}`，
-   属**官方形态**，不要当错误"修正"掉。
-   复制按钮**必须放在 `<pre>` 上方的独立工具条里**（`.cite-bar{display:flex;justify-content:flex-end}`），
-   不要用 `position:absolute` 压进 `<pre>`——长引用串的第一行会顶到按钮左缘，视觉上像被压住。
+#### 3.3 展开：两类论文的绘图示例
 
-#### 3.3 展开：两类论文的框架画法
+- **A. 实验或机理论文**：可用「实验准备 → 原位测量 → 后处理表征 → 机理验证」展示原文步骤。各阶段可按原文合并或扩展。只有实际作为方法流程的条件或路径才画成判断或分支。
+- **B. 数据驱动或机器学习论文**：可用「数据采集 → 特征构建 → 建模 → 评估」展示原文步骤。原文描述在线更新、条件筛选或重训时，按实际触发条件与返回位置绘制。
 
-`3.3` 是本页最容易画错的一节。**先判类型、再动手**：两类论文的"创新框架"语义完全不同，套错模板会导致节点与原文环节对不上。
-
-**A. 实验 / 机理类论文（没有 ML 模型）** —— 框架是**实验闭环**，不要硬套"数据 → 特征 → 模型"三段式。推荐 4 阶段：
-
-```
-阶段一 平台/工装构建（自研装置、变量梯度设置、干扰解耦设计）
-阶段二 同步原位测量与无损诊断（循环协议 + 双通道信号解析 + 判定菱形）
-阶段三 多尺度后处理表征（分材料/分界面/分电极，每个尺度一个步骤节点）
-阶段四 机理建模与路径归类（理论判定菱形 → levels 分支卡列出各条路径 → 外推验证）
-```
-
-要点：
-① 判定菱形放在"无损诊断"末尾与"机理归类"开头，形成两处判断；
-② `levels` 分支卡用来列出论文的核心分类结论（如"欠压 / 最优 / 过压"三条降解路径），每张卡写「机制 → 证据 → 后果」，比正文列表直观得多；
-③ 反馈回路按原文实际存在的迭代/闭环画，不按数量硬凑：循环协议内的往复、表征证据 ↔ 在线信号互证、实验参数补档重跑——原文有的才画；
-④ **长回路必须从「阶段四 levels 之前」的菱形出发**——levels 横跨整幅，回路不能跨过它。
-
-**B. 数据驱动 / 机器学习建模类论文** —— 框架是**数据 → 特征 → 模型 → 归因 的闭环**，勿照抄实验类的"表征闭环"。推荐 4 阶段：
-
-```
-阶段一 数据平台与特征化（多体系样本集合 → 原始信号采集 → 分解/变换 → 低维物理特征提取）
-阶段二 单样本在线外推与可靠性判定（拟合/外推特征轨迹 → 判定菱形：数据量是否足够）
-阶段三 约束映射与预测输出（约束回归/模型映射 → 轨迹预测 → 目标指标预测，如 EOL）
-阶段四 机理解读、归因与泛化（特征贡献分解 → 归因判定菱形 → levels 分支卡列主导机制/失效路径 → 跨体系验证）
-```
-
-要点：
-① **阶段一必须体现"样本多样性"**（曾实测：35 只正极 / 负极 / 电解液 / 倍率各异的电池），这是"可泛化"结论的支撑，不是可选细节；
-② **阶段二放第一个菱形**（外推是否可靠 → 触发"自判断预警"），**阶段三末尾是纯预测输出**（轨迹 + EOL 两个指标节点），中间不要再插判定；
-③ **阶段四的 levels 分支卡要同时承载"机理归类"与"失效条件"两类结论**——实测三条卡 = 内阻累积主导 / 相变形状主导 / 预测失效（数据量不足 or 机制切换），比只列机理更完整，也正好把"何时失效"那一节接住；
-④ 反馈回路只画论文实际存在的迭代，例如**在线更新**（新数据回灌 → 更新外推与回归模型）、**自判断预警**（特征–目标相关性转弱 → 回到相关检验）、**机制切换重训**（归因判定 → 回到数据采集/重训）、**实测回填校准**（新样本实测值 → 回到特征外推起点）——没有的不要编；
-⑤ 论文自造的术语**原样保留**（如 `trend_mean` / `seasonality_area`）——它们既是节点副标题的关键词，也是 HTML 正文与校验关键词表的锚点。
+阶段名、数量、判断位置与分支均为示例。线性流程可直接用顺序箭头连接原文步骤。节点中的论文术语按原文保留。
 
 同时遵循以下 **anti-clipping layout rules**：
 
@@ -180,15 +93,9 @@ python scripts/inject_toc.py <html路径> --remove    # 整体移除
 - `html { scroll-behavior: smooth; }`
 - Header/masthead with gradient blue background, journal badge, title (EN + CN), authors, affiliations, meta grid
   - Use `font-size: clamp(...)` for titles so they scale down on narrow screens without clipping
-- Cropped figures (`<img src="figures/xxx.png">`) each matched to a key conclusion/metric, with an annotated caption below
+- 裁切图使用 `figures/xxx.png` 相对路径，图下放对应的说明。
 - Contributions & limitations in a two-column layout
-- Footer with source pills
-
-**Figure annotation rules (every cropped figure must have):**
-- A label chip (图N / Fig.N) if the figure number was captured
-- A detailed explanation of how it substantiates the key conclusion or metric（**不需要标注原文来源/章节位置**，用「支撑的结论：」「图表展示：」「装置说明：」等引导词开头）
-- 关键结果区遵循「先图/表、后结论」：图/表在前，`<div class="conclusion">`（结论强调块）在后
-- 每个 `.conclusion` 与 `.fig-explain` 都带 `data-claim="C01"`（可多 id，空格分隔），claim 纯文本与 `evidence.json` 对应；没有证据的强结论必须降级或删掉。规则见 [evidence.md](evidence.md)。
+- 页脚链接按[引用串规则](content.md#引用串)呈现。
 
 **Critical anti-clipping CSS rules (must be included):**
 
@@ -217,9 +124,7 @@ Use cropped original figures for illustrations. No external fonts or libraries; 
 **约束优先级（全文通用，先读这段）**：P0/P1 的完整定义与清单以 [SKILL.md](../SKILL.md)「不可违反的规则」为准；本文件不重复维护优先级列表，避免与主文件漂移。页面结构与样式相关的 P2 偏好（配色细节、字号、卡片圆角、文案措辞、图例摘要长短）可在此处权衡。
 
 - Light-blue academic journal style with deep blue (#1e5b8c) primary, soft blue backgrounds, and white cards.
-- Figure-based: use cropped original figures matched to key conclusions and core metrics, each annotated with a label chip (Fig.N) and a detailed explanation of the conclusion it substantiates（无需标注原文来源/章节位置）；关键结果遵循「先图/表、后结论」。
 - Chinese interface with bilingual titles.
-- Numbers must be faithful to the paper.
 - No external CSS/JS/fonts; everything inline except cropped figures referenced relatively.
 - Responsive layout with CSS Grid/Flexbox and `@media` breakpoints.
 - **No content clipping**: every table must be horizontally scrollable, every figure must scale, every long text must wrap, and every section must fully display on desktop and mobile.

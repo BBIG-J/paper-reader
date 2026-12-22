@@ -88,5 +88,4 @@ python scripts/update_references.py check
    新增向后兼容的校验/脚本/证据要求（旧页面可用兼容开关） → `minor`；只修文档或期望值 → `patch`。变更后运行
    `update_references.py check`、`check_env.py --json`、`check_evidence.py`、
    `check_l2.py`。
-5. 不允许用“先通过校验再补依据”的方式绕过：证据台账、`data-claim`、数字追溯和
-   渲染校验必须在交付前全部通过。
+5. 交付前须通过证据、静态 L2 和 SVG 校验。渲染按[交付校验流程](validation.md#渲染校验)执行，报告实际结果。

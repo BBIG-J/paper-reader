@@ -4,7 +4,7 @@
 
 Paper-Reader 将一篇论文 PDF 转换为浅蓝学术风、中文界面的单页图解摘要：页面使用**裁切后的原论文图表**支撑关键结论与核心指标，自绘 SVG 呈现方法框架，所有 CSS/JS 内联，可直接用任意浏览器打开。输出包含一个 HTML、一个 `figures/` 目录，以及一份用于内部审计的 `evidence.json` 证据台账。抽取全文与中间产物只写入任务专属临时目录，不进入交付目录。
 
-当前版本：**v6.0.0**
+当前版本：**v7.0.0**
 
 ## 功能特性
 
@@ -14,8 +14,8 @@ Paper-Reader 将一篇论文 PDF 转换为浅蓝学术风、中文界面的单�
   1. 论文信息总览
   2. 核心工作概述
   3. 流程化拆解——3.1 研究背景、3.2 实验方法、3.3 创新方法框架、3.4 关键结果、3.5 贡献与局限性
-- **中英双语标题与关键指标卡**：每个数字须能回溯到抽取全文、已核对的裁图或台账中声明的证据；期刊最新 JCR 影响因子要求多源一致。
-- **自绘方法框架 SVG**：实验/机理类论文使用 A 模板，数据/ML 类论文使用 B 模板，覆盖起始节点、步骤、判断、分支、结束节点与反馈回路；反馈回路按原文实际逻辑绘制，不设固定条数。生成后用 `verify_svg.py` 校验。
+- **中英双语标题与关键指标卡**：正文数字、图表读数及派生统计量的要求见[证据台账](references/evidence.md)。期刊最新 JCR 影响因子要求多源一致。
+- **自绘方法框架 SVG**：按原文绘制方法流程。支持线性流程，判断、分支及反馈回路以原文为准。生成后用 `verify_svg.py` 校验，见 [SVG 规则](references/svg-rules.md)。
 - **自动注入页内目录**：运行 `inject_toc.py` 生成并注入目录，桌面端为左侧竖栏，窄屏为顶部横条，可点击跳转。
 - **严格的质量校验**：环境自检、证据台账校验、静态校验、SVG 校验与可选渲染级自查；`check_l2.py` 共 23 项，并自动读取同目录的 `evidence.json`；渲染自查覆盖 1280 / 768 / 420 三个视口，检查横向溢出、破图、元素越界、目录可见性与锚点。
 - **任务隔离与收尾清理**：任务开始时在 `<TMP>` 下建立专属子目录，集中存放抽取全文、裁图、截图与生成脚本；交付成功后只清理该任务目录，校验或交付失败时保留现场。不删除最终 HTML、`figures/`、`evidence.json`、源 PDF、日志与备份。
@@ -43,7 +43,7 @@ python -m pip install -r paper-reader/requirements-render.txt
 python -m playwright install chromium
 ```
 
-> 环境自检会优先使用环境变量 `PAPER_READER_PYTHON` 指定的解释器；未设置时使用当前解释器。缺少渲染环境时可按 `references/validation.md` 降级为静态校验。
+工作区与环境配置的来源见[宿主适配说明](references/host-adapters.md#预检与配置来源)。
 
 ## 快速开始
 
@@ -53,29 +53,15 @@ python -m playwright install chromium
    python scripts/check_env.py --json
    ```
 
-2. 在 Agent 对话中调用技能。首次调用时用技能自带的本地浏览器表单核对生效值和来源。MinerU 初始关闭，启用时确认服务接口及适用的工作区或会话范围。后续论文沿用已确认设置，上传无需逐篇确认。接口不可用时会打开表单供你选择如何继续。例如：
+2. 在 Agent 对话中调用技能，并按[配置核对流程](references/host-adapters.md#单次配置)查看或修改配置。例如：
 
    > 用 paper-reader 技能把这篇论文 PDF 提炼成可视摘要：`path/to/paper.pdf`
 
-3. Agent 会按 `SKILL.md` 的工作流输出到当前工作区下的 `可视摘要_<短主题>_<第一作者><年份>/` 目录，交付**一个 HTML 文件、一个 `figures/` 目录和一份 `evidence.json` 证据台账**，并按顺序执行证据台账校验、静态校验、SVG 校验与渲染自查（浏览器可用时）。抽取全文与中间产物只放在任务专属临时目录，校验通过并交付后清理该目录；校验或交付失败时保留现场。`evidence.json` 是内部审计文件，不会铺进摘要页面。
+3. Agent 在最终确认的交付根目录下生成**一个 HTML 文件、一个 `figures/` 目录和一份 `evidence.json` 证据台账**。日志开关、保存目录与交付条件见[交付与日志](references/validation.md#交付与日志)。
 
-### 校验脚本一览
+### 校验
 
-```bash
-# 新任务必跑：证据台账校验
-python scripts/check_evidence.py <html> <paper_text.txt> evidence.json
-
-# 静态校验（自动读取同目录 evidence.json，共 23 项）
-python scripts/check_l2.py <html> <mineru_clean.md>
-
-# SVG 校验
-python scripts/verify_svg.py <html> --steps <N>
-
-# 渲染级自查（有浏览器时）
-python scripts/verify_render.py <html>
-```
-
-新任务缺少 `evidence.json` 时，`check_l2.py` 第 23 项判为 FAIL；只有核对历史旧页面时才显式加 `--allow-no-evidence`（降级为 WARN）。
+按[交付校验流程](references/validation.md)使用已确认的任务配置执行。证据台账支持原文、已核对图表及[可复算的派生统计量](references/evidence.md#计算证据)。
 
 ### 可选环境变量
 
@@ -91,7 +77,7 @@ python scripts/verify_render.py <html>
 ```text
 paper-reader/
 ├── SKILL.md                 # 技能入口：元数据、工作流与不可违反的规则（Agent 首先读取）
-├── VERSION                  # 当前版本号：6.0.0
+├── VERSION                  # 当前版本号：7.0.0
 ├── CHANGELOG.md             # 版本变更记录
 ├── requirements.txt         # 必需依赖：PyMuPDF、pdfplumber、Pillow
 ├── requirements-render.txt  # 可选渲染自查依赖：playwright
@@ -117,6 +103,7 @@ paper-reader/
 
 ## 版本记录
 
+- **v7.0.0（2026-12-22）**：项目配置集中到工作区，Python 和 MinerU 按会话确认，统一证据、SVG、目录与渲染校验。
 - **v6.0.0（2026-12-21）**：内置本地浏览器核对表单，按工作区或会话复用 MinerU 授权，每篇论文开始解析前展示最终配置。
 - **v5.0.0（2026-12-21）**：增加工作区首次核对和异常变更复核；MinerU 单次授权绑定服务接口和 PDF 内容。
 - **v4.1.0（2026-12-21）**：展示并保存本次配置，后续脚本沿用选定解释器。MinerU 默认关闭，上传确认按服务地址与 PDF 内容摘要保存。

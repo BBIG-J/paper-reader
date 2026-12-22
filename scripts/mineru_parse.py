@@ -60,6 +60,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 import zipfile
 from pathlib import Path
 
@@ -747,6 +748,7 @@ def main():
         state_path.parent.mkdir(parents=True, exist_ok=True)
         if a.probe:
             state.update(read_mineru_observation(state_path))
+        state["attempt_id"] = uuid.uuid4().hex
 
     def probe_service():
         info = probe(a.url)

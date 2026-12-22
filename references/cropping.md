@@ -4,22 +4,35 @@
 
 ### Step 1: Extract PDF content and figures
 
+#### 正文抽取
+
+每篇论文均使用最终确认的任务配置，从原 PDF 生成任务临时目录中的 `paper_text.txt`。首选 `extract_pdf_text_fitz.py`（PyMuPDF）。抽取后检查页数、双栏阅读顺序及准备引用的原句，按原 PDF 核对。宿主 PDF 查看器可以辅助核对。
+
+PowerShell 中，`$check`、`$config`、`$pdf` 和 `$taskPython` 取自[宿主命令入口](host-adapters.md#命令入口)。`$taskTmp` 使用最终配置的 `placeholders.TMP`。
+
+```powershell
+$paperText = Join-Path $taskTmp 'paper_text.txt'
+& $taskPython $check --use-config $config @sessionArgs --run extract_pdf_text_fitz.py $pdf $paperText
+```
+
+PyMuPDF 抽取缺段或栏序混乱时，在同一任务下用 `extract_pdf_text.py`（pdfplumber）生成候选文本，再逐页对照原 PDF。
+
+```powershell
+$alternate = Join-Path $taskTmp 'paper_text_pdfplumber.txt'
+& $taskPython $check --use-config $config @sessionArgs --run extract_pdf_text.py $pdf $alternate
+```
+
+确认候选正文可用后，将其保存为任务的 `paper_text.txt`。pdfplumber 附带的表格转录仍按[图表证据规则](evidence.md#数字覆盖口径)核对，正文引文使用论文原句。两种抽取都无法核实原文时，先处理文本层再继续。
+
 #### Step 1 · 可选增强：MinerU 预解析（按需启用，2026-10-31 引入）
 
-服务地址**没有内置默认值**；须设置 `PAPER_READER_MINERU_URL`（或显式 `--url`）才启用。迁移到其他机器时只需配置该变量；未配置时增强分支禁用，不探测、不发起网络请求。
-
-**只在用户明确要求使用 MinerU 且确认本次服务地址后**，用任务配置入口运行 `mineru_parse.py --probe --json`。可达才继续，不可达直接执行下面的本地提取与裁切。[宿主调用](host-adapters.md)
-
-```bash
-<已选 Python> <检查脚本> --use-config <配置文件> --run mineru_parse.py <pdf路径> --out <输出目录>
-# 只探活：--probe [--json]；换档位：--tier standard（默认）
-```
+启用、调用及故障恢复见 [MinerU 核对流程](host-adapters.md#可选增强mineru)。本节说明解析产物和本地裁切。
 
 产物 7 个文件，下游按用途各取所需：
 
 | 产物 | 内容 | 用途 |
 |---|---|---|
-| `mineru_clean.md` | 正文（已剥误标粗体、页眉页脚、base64 图换占位） | 直接当 Step 2 的精读输入 |
+| `mineru_clean.md` | 正文（已剥误标粗体、页眉页脚、base64 图换占位） | Step 2 辅助精读和定位 |
 | `mineru_tables.json` | 表号 / 题注 / pt 框 / HTML（含 `rowspan`·`colspan`）/ 表注 | **取代按坐标网格读数** |
 | `mineru_figures.json` | 按主题注归组的子图集合 + 并集框 + `suggest_clip_pt` | 图号↔子图归属，供裁切定框 |
 | `mineru_blocks.json` | 全块列表，bbox 已换成 pt，带 `is_body` / `is_noise` / `is_ref` | 需要引用某段原文时查 |
@@ -71,10 +84,7 @@
    **带 `!` 的条目必须回原文人工定号，不得直接把 `(无号)` 当 Table N 写进页面。**
    图号同理：第 28 篇 Fig.1–10、第 29 篇 Fig.1–8 均已逐条核对一致，但换刊仍要自己比对一遍。
 
-**与常规链路的关系**：本分支**只是加速器**。启用它时，下面的版式探查三问可以跳过、
-正文直接读 `mineru_clean.md`、表格直接读 `mineru_tables.json`；但**图号必须自己按原文核对一遍**
-（服务端偶有漏 `Fig.N` 主题注的情形），且**数字仍要能在 `fitz` 抽出的纯文本里回溯**，
-否则就是服务端幻觉，不得进页面。
+**与常规链路的关系**：用 `mineru_clean.md`、`mineru_tables.json` 和图组清单辅助定位，同时保留按[正文抽取](#正文抽取)生成的本地 `paper_text.txt`。图号须对照原 PDF，裁图由本地 PyMuPDF 渲染。正文、图表与计算值沿用[证据追溯规则](evidence.md)。
 
 **版式速查表（先查这张表，再动手）**
 
@@ -111,14 +121,9 @@
 > Fig.12 带进「5. Conclusions」），清单仍报 `完整=True`。
 > **判据（10 秒）**：`rect.x1 < 300` 而 `clip.x1 > 400` → 必污染，显式重裁到 `x1 = 292`。
 
-1. Check whether the PDF is small enough to be read directly with the host's file viewer. If it is >256KB, use the bundled Python script `scripts/extract_pdf_text.py` with the Python environment reported by `scripts/check_env.py`:
-   - Python：沿用本次保存的配置与 `placeholders.PY`。
-   - 包：`pdfplumber` 用于取文本；`PyMuPDF`（import 名 `fitz`）用于取文本与裁图（必需）
-2. Save the extracted text to a temporary file (e.g. `<临时目录>/pdf_text.txt`) and read it.
-3. If `pdfplumber` output is scrambled due to double-column layout, fall back to PyMuPDF (`fitz`) extraction:
-   - Install: `python -m pip install PyMuPDF -q`
-   - Extract text and tables page by page.
-4. Extract figures with the bundled script `scripts/extract_figures.py` (默认不含原题注；只有显式加 `--include-caption` 才包含):
+#### 裁切与质量核对
+
+用脚本 `scripts/extract_figures.py` 可以辅助提取光栅图。默认排除原题注，需要题注时显式加 `--include-caption`。
    ```bash
    python scripts/extract_figures.py <pdf_path> --output <out_dir> --max-pages 15
    ```
@@ -268,8 +273,7 @@
    - **矢量表格的数字不可文本提取**（Applied Energy 的 Table III/IV/V 全是这种）：表体数字是
      **矢量轮廓**（`fill=(0,0,0)` 的极小 rect 拼接），`get_text` 取不到任何数字，
      强行提取会得到空表。→ **必须裁切原图呈现**，需要读数时把裁切图**拼版放大**后再看。
-     **关键纪律：图内信息（表格数字、热图刻度、坐标轴数值）不得进「原文可回溯」校验组**——
-     全文纯文本里根本不存在这些串，否则必然假 FAIL（实测 `1.61`/`1.39`/`0.918` 全部命中此坑）。
+     转录后的表格数据按[图表证据规则](evidence.md#数字覆盖口径)登记。
    - **矢量表格的定位三件套**：① **题注块 `bbox`**（注意可能是 `Table N` **单独一段**，
      表格标题在第二段，两者 bbox 需合并取 y 区间）；② 表格**横线**（`h < 1.6 且 w > 60` 的 drawing）；
      ③ **单元格填充矩形**（表格头部的灰底 rect）。三者结合即可精确圈定表体上下边界，pollution 必为 0。

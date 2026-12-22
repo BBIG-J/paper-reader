@@ -1,6 +1,5 @@
 """
-Fallback PDF text extractor using PyMuPDF (fitz) for papers with scrambled
-double-column layout or when pdfplumber output is unreadable.
+Extract the local PDF text used for Paper-Reader evidence checks with PyMuPDF.
 
 Usage:
     python extract_pdf_text_fitz.py <input.pdf> <output.txt>

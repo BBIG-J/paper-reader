@@ -15,7 +15,7 @@
   output { display: block; font-weight: 600; margin-top: .6rem; }
 </style>
 <main>
-  <h1>Paper-Reader 配置核对</h1>
+  <h1 id="heading">Paper-Reader 配置核对</h1>
   <p id="deadline"></p>
   <p id="paper"></p>
   <table>
@@ -26,33 +26,35 @@
     <button id="approve-python" type="button">同意启动上方候选 Python，并重新预检</button>
   </p>
   <form id="options" hidden>
-    <label id="state-dir-field" hidden>工作区外的宿主状态目录（留空沿用） <input name="state_dir" type="text"></label>
     <fieldset id="workspace-fields">
       <legend>工作区配置</legend>
-      <label>处理方式 <select name="workspace"><option value="">请选择</option><option value="use">使用当前配置</option><option value="modify">修改本次配置</option><option value="save">保存为工作区默认</option></select></label>
+      <label id="workspace-action">处理方式 <select name="workspace"><option value="">请选择</option><option value="use">使用当前配置</option><option value="modify">修改本次配置</option><option value="save">保存为工作区默认</option></select></label>
       <div id="overrides" hidden>
         <label>Python 路径 <input name="python" type="text"></label>
         <label>渲染 <select name="render"><option value="">保持当前</option><option value="auto">自动选择</option><option value="off">关闭</option><option value="custom">指定浏览器路径</option></select></label>
         <label id="chrome-field" hidden>浏览器路径 <input name="chrome" type="text"></label>
         <label>交付根目录 <input name="output_dir" type="text"></label>
-        <label>临时目录 <input name="temp_dir" type="text"></label>
+        <label id="task-temp-field">临时目录 <input name="temp_dir" type="text"></label>
         <label>日志 <select name="log"><option value="">保持当前</option><option value="on">启用</option><option value="off">关闭</option></select></label>
         <label>日志目录 <input name="memory_dir" type="text"></label>
       </div>
     </fieldset>
     <fieldset id="mineru-fields">
       <legend>MinerU</legend>
-      <p>启用后，交给 Paper-Reader 解析的论文会在所选范围内发往确认的接口。</p>
+      <p>启用后，本次任务或当前会话中交给 Paper-Reader 的论文会发往确认的接口。新会话需重新确认。</p>
       <label>处理方式 <select name="mineru">
         <option value="">请选择</option>
         <option value="on">启用并确认接口</option>
         <option value="off">关闭</option>
-        <option value="reuse">沿用所选目录中的确认</option>
         <option value="retry">重试已确认接口</option>
         <option value="local">本次仅本地解析</option>
       </select></label>
       <label id="endpoint-field" hidden>接口基础地址 <input name="endpoint" type="url"></label>
-      <label id="scope-field" hidden>适用范围 <select name="scope"><option value="">请选择</option><option value="session">当前会话</option><option value="workspace">当前工作区</option></select></label>
+      <label id="scope-field" hidden>适用范围 <select name="scope" aria-describedby="session-scope-unavailable"><option value="">请选择</option><option value="session">当前会话</option><option value="task">仅本次任务</option><option value="workspace">保存为工作区默认</option></select></label>
+      <p id="session-scope-unavailable" hidden>预检未取得宿主的稳定会话 ID，无法选择「当前会话」。可以只确认本次任务，或将选项保存为工作区默认供下次核对。</p>
+      <label id="workspace-impact" hidden><input name="mineru_workspace_impact" type="checkbox" value="confirmed" disabled>
+        我确认更新工作区默认设置。已有会话的 MinerU 确认会失效。当前会话（无会话 ID 时为本次任务）可以使用已确认的接口，其他会话再次调用时须确认。
+      </label>
     </fieldset>
     <button id="preview" type="submit">刷新预览</button>
   </form>
@@ -69,6 +71,7 @@ const confirm = select("#confirm");
 let model;
 let workspaceNeeded = false;
 let mineruNeeded = false;
+let editDefaults = false;
 let recovery = false;
 let pending = true;
 let busy = false;
@@ -87,9 +90,14 @@ function syncOptions() {
   select("#overrides").hidden = !["modify", "save"].includes(fields.workspace.value);
   select("#chrome-field").hidden = fields.render.value !== "custom";
   select("#mineru-fields").hidden = !mineruNeeded;
-  select("#state-dir-field").hidden = !mineruNeeded && !model.plan.python_confirmation_required;
   select("#endpoint-field").hidden = fields.mineru.value !== "on";
-  select("#scope-field").hidden = !["on", "off"].includes(fields.mineru.value);
+  const changesMineru = ["on", "off"].includes(fields.mineru.value);
+  const sessionUnavailable = !model.plan.session_id;
+  select("#scope-field").hidden = editDefaults || !changesMineru;
+  select("#session-scope-unavailable").hidden = editDefaults || !sessionUnavailable;
+  fields.scope.querySelector('[value="session"]').disabled = sessionUnavailable;
+  fields.scope.querySelector('[value="task"]').disabled = !sessionUnavailable;
+  select("#workspace-impact").hidden = fields.mineru_workspace_impact.disabled = !changesMineru || (!editDefaults && fields.scope.value !== "workspace");
 }
 
 function display(next) {
@@ -102,7 +110,7 @@ function display(next) {
     const row = table.insertRow();
     for (const cell of [heading, value, source]) row.insertCell().textContent = cell || "—";
   }
-  select("#paper").textContent = "任务 PDF：" + plan.pdf_input.pdf;
+  select("#paper").textContent = plan.pdf_input ? "任务 PDF：" + plan.pdf_input.pdf : "工作区：" + plan.workspace;
   select("#python-pending").hidden = !plan.python_confirmation_required;
   select("#deadline").textContent = "截止时间 " + new Date(next.deadline * 1000).toLocaleString()
     + "。刷新预览沿用同一时限。";
@@ -128,7 +136,7 @@ async function perform(action, fields, message) {
   confirm.disabled = true;
   try {
     const response = await request(action, fields);
-    if (response.status === "confirmed") end("已完整确认，Paper-Reader 可以继续。");
+    if (response.status === "confirmed") end(editDefaults ? "已保存工作区默认配置。" : "已完整确认，Paper-Reader 可以继续。");
     else if (response.status === "terminated") end("本次核对已取消。");
     else {
       display(response);
@@ -142,7 +150,10 @@ async function perform(action, fields, message) {
   }
 }
 
-form.addEventListener("input", () => {
+form.addEventListener("input", (event) => {
+  if (["mineru", "endpoint", "scope"].includes(event.target.name)) {
+    form.elements.mineru_workspace_impact.checked = false;
+  }
   confirm.disabled = true;
   syncOptions();
 });
@@ -161,10 +172,25 @@ setInterval(() => {
 
 request("state").then((first) => {
   const state = first.plan.mineru;
+  editDefaults = !!first.plan.edit_workspace_defaults;
   recovery = state.reconfigure_required;
-  mineruNeeded = recovery || state.review_required;
+  mineruNeeded = editDefaults || recovery || state.review_required;
+  if (editDefaults) {
+    workspaceNeeded = true;
+    select("#heading").textContent = "Paper-Reader 编辑工作区默认配置";
+    select("#workspace-action").hidden = true;
+    select("#task-temp-field").hidden = true;
+    confirm.textContent = "确认并保存为工作区默认";
+    form.elements.workspace.value = "save";
+    form.elements.mineru.options[0].textContent = "保持现有 MinerU 设置";
+    for (const [name, key] of [["python", "PY"], ["chrome", "CHROME"], ["output_dir", "OUTPUT_DIR"], ["memory_dir", "MEMORY_DIR"]]) {
+      const setting = first.plan.config[key];
+      form.elements[name].placeholder = setting.value || setting.requested || "";
+    }
+    form.elements.mineru.querySelector('[value="local"]').hidden = true;
+    form.elements.mineru.querySelector('[value="retry"]').hidden = true;
+  }
   form.elements.endpoint.value = state.url || "";
-  form.elements.scope.querySelector('[value="session"]').disabled = !first.plan.session_id;
   form.elements.mineru.querySelector('[value="retry"]').disabled = !recovery;
   display(first);
   form.hidden = false;

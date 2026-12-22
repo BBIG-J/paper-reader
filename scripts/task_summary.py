@@ -18,16 +18,15 @@ def summary_rows(payload):
     setting("Python", "PY", "版本 " + (payload["python_version"] or "待查"),
             "核心依赖就绪" if payload["status"]["required_ok"] else "核心依赖未就绪")
     render = ("渲染校验关闭" if payload["render_disabled"] else
-              "渲染校验就绪" if payload["status"]["render_check_available"] else "渲染校验未就绪")
+              "渲染预检就绪（未启动浏览器）" if payload["status"]["render_check_available"] else "渲染环境预检未就绪")
     setting("浏览器", "CHROME", render)
     setting("交付根目录", "OUTPUT_DIR")
     setting("任务临时目录", "TMP")
     setting("日志目录", "MEMORY_DIR", "启用" if payload["write_log"] else "关闭", payload["write_log_source"])
 
-    directory = payload.get("state_directory")
-    if directory:
-        add("宿主状态目录", directory["path"], directory["source"],
-            "可读取确认" if directory["status"] == "ready" else "无法读取确认", directory.get("error"))
+    storage = payload.get("session_storage")
+    if storage and storage["status"] == "unavailable":
+        add("会话确认", "暂不可用", storage.get("error"))
 
     mineru = payload["mineru"]
     mode = "启用" if mineru["enabled"] else "拟启用，待确认" if mineru["requested"] else "关闭"
@@ -36,7 +35,7 @@ def summary_rows(payload):
     address = mineru["url"] or "未配置"
     if mineru["url"] and not mineru["enabled"]:
         address = "候选接口 " + address
-    scope = {"session": "当前会话", "workspace": "当前工作区"}.get(mineru.get("policy", {}).get("scope"))
+    scope = {"session": "当前会话", "task": "本次任务"}.get(mineru.get("policy", {}).get("scope"))
     probe = {"not_run": "未探活", "passed": "探活通过", "failed": "探活失败"}[mineru["probe"]]
     if mineru.get("local_only") and mineru["probe"] != "not_run":
         probe = "上一次" + probe

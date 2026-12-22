@@ -2,19 +2,24 @@
 """Paper-Reader L2 逐项口径表校验（23 项，第 17/18/22 项交渲染层）
 
 用法：
-    python check_l2.py <html> <mineru_clean.md> [--evidence=evidence.json]
+    python check_l2.py <html> <paper_text.txt> [--evidence=evidence.json]
                         [--allow-no-evidence] [--terms=...]
 
 设计纪律（照 L1 通则）：
   · 期望值全部按生成逻辑现算，不硬编码任何单篇数字
   · 窗口一律按块边界切（<figure>…</figure>），不用固定字符窗口
-  · 图内数字不在提取全文里硬查，须由 evidence.json 的 figure/table numbers 承载；正文数字回溯查 mineru_clean.md
+  · 正文、图表与派生值使用同一证据台账，见 references/evidence.md。
   · 新任务先跑 check_evidence.py；本脚本会自动读取 HTML 同目录的
     evidence.json，也可用 --evidence=... 显式指定。
   · 默认必须提供台账（缺台账 → 第 23 项 FAIL）；只有核对历史旧页面时，
     才显式加 --allow-no-evidence 降级为 WARN。
 """
 import io, os, re, sys, json
+
+import check_evidence as evidence_checker
+from flow_svg_checks import coordinates, has_value, inspect_flow
+from flow_svg_legend import svg_nodes
+from inject_toc import inspect_toc
 
 
 def _cli(argv):
@@ -46,7 +51,7 @@ def _cli(argv):
 _evidence_arg, _positional, _allow_no_evidence = _cli(sys.argv[1:])
 if not _positional:
     sys.stderr.write(
-        'usage: check_l2.py <html> <mineru_clean.md> [--evidence=evidence.json] '
+        'usage: check_l2.py <html> <paper_text.txt> [--evidence=evidence.json] '
         '[--allow-no-evidence]\\n'
     )
     sys.exit(2)
@@ -63,9 +68,7 @@ full = io.open(MP, encoding='utf-8').read() if MP else ''
 full_n = re.sub(r'-\s*\n\s*', '', full)
 full_n = re.sub(r'\s+', ' ', full_n)
 
-ms = re.search(r'<svg class="svg-figure".*?</svg>', h, re.S)
-svg = ms.group(0) if ms else ''
-
+flow = inspect_flow(h)
 rows = []
 
 
@@ -77,76 +80,9 @@ def rec(no, name, ok, detail):
     rows.append((no, name, st, detail))
 
 
-# ============ 1–6 SVG 图形计数 ============
-n_rect9 = len(re.findall(r'<rect[^>]*rx="9"', svg))
-n_circ14 = len(re.findall(r'<circle[^>]*r="14"', svg))
-n_poly = svg.count('<polygon')
-n_diam = len(re.findall(r'<polygon[^>]*stroke-width="1\.4"', svg))
-n_r8 = len(re.findall(r'<rect[^>]*rx="8"', svg))
-n_r23 = len(re.findall(r'<rect[^>]*rx="23"', svg))
-n_mark = len(re.findall(r'marker-end="url\(#', svg))
-n_card = len(re.findall(r'<rect[^>]*height="100"', svg))
-n_cardhdr = len(re.findall(r'<rect[^>]*height="22" rx="8"', svg))
-_ys = re.findall(r'<rect[^>]*y="([\d.]+)"[^>]*height="100"', svg)
-n_grp = len(set(_ys)) or (1 if n_card else 0)
-
-# 图例区 = 顶部含 width="46" height="20" 图例色块的 <g>
-# （不能用 y="23"：图例文字基线是 y=27，样例线在 d 属性里，只有色块 y=13 可靠）
-leg = None
-for gm in re.finditer(r'<g[^>]*>(.*?)</g>', svg, re.S):
-    if 'width="46"' in gm.group(1) and 'height="20"' in gm.group(1):
-        leg = gm
-        break
-n_leg_arrow = len(re.findall(r'marker-end="url\(#', leg.group(1))) if leg else 0
-n_leg_poly = leg.group(1).count('<polygon') if leg else 0
-
-rec(1, 'rect rx=9（步骤节点）', n_rect9 == n_circ14 and n_rect9 > 0,
-    'rx=9 %d / 编号圆 %d' % (n_rect9, n_circ14))
-rec(2, 'circle r=14（编号圆）', n_circ14 == n_rect9 and n_circ14 > 0,
-    'r=14 %d' % n_circ14)
-rec(3, 'polygon = 菱形数 + 1（图例图标）', n_poly == n_diam + n_leg_poly,
-    'polygon %d = 菱形 %d + 图例 %d' % (n_poly, n_diam, n_leg_poly))
-rec(4, 'rect rx=8 = 分支卡数 × 2', n_r8 == n_card * 2 and n_cardhdr == n_card,
-    'rx=8 %d = 卡 %d ×2；色头 %d' % (n_r8, n_card, n_cardhdr))
-rec(5, 'rect rx=23 = 2（起止胶囊）', n_r23 == 2, 'rx=23 %d' % n_r23)
-
-# 主干 = (序列长度-1) - 接卡菱形数 + 分支卡数；序列长度 levels 整组算 1
-seq_len = n_rect9 + n_diam + n_r23 + n_grp
-main_arrows = (seq_len - 1) - n_grp + n_card
-loops = n_mark - main_arrows - n_leg_arrow
-rec(6, 'marker-end = 主干 + 回路 + 图例箭头',
-    n_mark == main_arrows + loops + n_leg_arrow and loops >= 0,
-    'marker %d = 主干 %d + 回路 %d + 图例 %d（序列长 %d）'
-    % (n_mark, main_arrows, loops, n_leg_arrow, seq_len))
-
-# ============ 7 SVG 之后不得出现步骤列表 ============
-# 口径（2026-11-03 修订）：白名单不能只认 contrib/limit —— 实测 29 篇里解释卡类名有
-# panel / why / why-grid / card-box / col-card / contrib-box / card / contrib 共 8 种。
-# 判据改为三选一：① class 含解释卡关键词 ② 祖先链上有 .two-col（解释卡恒两栏对照）
-#                ③ 所在 section 的 h3 标题含「贡献/局限/结论/为什么/取舍/启示/对比」
-CARD_KW = ('contrib', 'limit', 'why', 'panel', 'card', 'col-card')
-HEAD_KW = ('贡献', '局限', '结论', '为什么', '取舍', '启示', '对比', '可带走', '要打折')
-tail = h[ms.end():] if ms else h
-first_ol = tail.find('<ol')
-bad7, d7 = False, 'SVG 后无 <ol>'
-if first_ol >= 0:
-    prev = tail[:first_ol]
-    cls_prev = re.findall(r'class="([^"]*)"', prev)
-    hit_kw = [c for c in cls_prev[-8:] if any(k in c for k in CARD_KW)]
-    hit_two = [c for c in cls_prev[-8:] if 'two-col' in c]
-    # 最近的 h3/h4 标题
-    heads = re.findall(r'<h[34][^>]*>(.*?)</h[34]>', prev, re.S)
-    head = re.sub(r'<[^>]+>', '', heads[-1]) if heads else ''
-    hit_head = [k for k in HEAD_KW if k in head]
-    ok = bool(hit_kw or hit_two or hit_head)
-    bad7 = not ok
-    d7 = ('首个 <ol> @%d｜卡类名 %s｜two-col %s｜标题「%s」→ %s'
-          % (first_ol, hit_kw[:2], bool(hit_two), head[:16], '放行' if ok else '非法'))
-rec(7, 'SVG 之后不含步骤列表', not bad7, d7)
-
-# ============ 8 viewBox 数量 ============
-n_vb = len(re.findall(r'<svg[^>]*viewBox', svg))
-rec(8, 'viewBox == 1（限定 <svg 正则）', n_vb == 1, 'viewBox %d' % n_vb)
+# ============ 1–8 方法 SVG 结构与列表 ==========
+for number in range(1, 9):
+    rec(number, *flow.checks[number])
 
 # ============ 9 标签平衡 ============
 VOID = set('area base br col embed hr img input link meta param source track wbr '
@@ -171,29 +107,11 @@ for m in re.finditer(r'<(/?)([a-zA-Z][\w:-]*)([^>]*?)(/?)>', _bal):
         stack.append((tag, m.start()))
 if stack:
     bad9.append('未闭合 %s' % [t for t, _ in stack[:5]])
-rec(9, 'HTML 标签平衡（void 含 SVG 标签）', not bad9,
-    '问题 %d %s' % (len(bad9), bad9[:3]))
+rec(9, 'HTML 与 SVG 标签合规', not bad9 and not flow.forbidden_tags,
+    '闭合问题 %d %s；SVG 禁用标签 %s' % (len(bad9), bad9[:3], flow.forbidden_tags))
 
-# ============ 10 path 坐标越界 ============
-vb = re.search(r'viewBox="0 0 ([\d.]+) ([\d.]+)"', svg)
-VW, VH = (float(vb.group(1)), float(vb.group(2))) if vb else (0, 0)
-bad10 = []
-for mm in re.finditer(r'<path d="([^"]+)"', svg):
-    d = mm.group(1)
-    for cm in re.finditer(r'M\s*(-?[\d.]+)[ ,]+(-?[\d.]+)', d):
-        x, y = float(cm.group(1)), float(cm.group(2))
-        if not (0 <= x <= VW and 0 <= y <= VH):
-            bad10.append('M(%.0f,%.0f)' % (x, y))
-    for cm in re.finditer(r'(?<![A-Za-z])V\s*(-?[\d.]+)', d):
-        y = float(cm.group(1))
-        if not (0 <= y <= VH):
-            bad10.append('V(%.0f)' % y)
-    for cm in re.finditer(r'(?<![A-Za-z])H\s*(-?[\d.]+)', d):
-        x = float(cm.group(1))
-        if not (0 <= x <= VW):
-            bad10.append('H(%.0f)' % x)
-rec(10, 'path 坐标越界（按命令语义）', not bad10,
-    'viewBox %.0fx%.0f，越界 %d %s' % (VW, VH, len(bad10), bad10[:3]))
+# ============ 10 SVG 坐标范围 ============
+rec(10, *flow.checks[10])
 
 
 # ============ 11 图例横向重叠 ============
@@ -205,18 +123,33 @@ def tw(s, fs):
     return w
 
 
-items = []
-if leg:
-    for mm in re.finditer(r'<text x="([\d.]+)" y="([\d.]+)"([^>]*)>(.*?)</text>',
-                          leg.group(1), re.S):
-        x, y, attr, txt = float(mm.group(1)), float(mm.group(2)), mm.group(3), mm.group(4)
-        txt = re.sub(r'<[^>]+>', '', txt).strip()
-        if not txt:
+legend_nodes = set(svg_nodes(flow.legend)) if flow.legend else set()
+
+
+def text_positions(nodes):
+    for node in nodes:
+        if node.tag != 'text':
             continue
-        fs = float(re.search(r'font-size="([\d.]+)"', attr).group(1)) if 'font-size' in attr else 11.0
-        w = tw(txt, fs)
-        x0 = x - w if 'text-anchor="end"' in attr else x
-        items.append((x0, x0 + w, txt))
+        try:
+            x, y = next(coordinates(node))
+            font = float(node.attrs.get('font-size', 11))
+        except (ValueError, IndexError, StopIteration):
+            continue  # 几何格式问题由第 10 项报告。
+        label = evidence_checker.text_content(node).strip()
+        if label:
+            yield x, y, font, node.attrs, label
+
+
+def left_edge(x, width, attrs):
+    anchor = attrs.get('text-anchor')
+    return x - width if anchor == 'end' else x - width / 2 if anchor == 'middle' else x
+
+
+items = []
+for x, _, font, attrs, label in text_positions(node for node in flow.nodes if node in legend_nodes):
+    width = tw(label, font)
+    left = left_edge(x, width, attrs)
+    items.append((left, left + width, label))
 items.sort()
 ov = []
 for i in range(len(items) - 1):
@@ -238,8 +171,7 @@ text = re.sub(r'\s+', ' ', text)
 _ev = None
 if _evidence_arg:
     try:
-        import check_evidence as _ce
-        _ev = _ce.validate(HP, MP, _evidence_arg)
+        _ev = evidence_checker.validate(HP, MP, _evidence_arg)
     except Exception as _exc:
         _ev = {
             'ok': False,
@@ -251,7 +183,7 @@ if _ev is not None:
     _miss = _ev.get('stats', {}).get('missing_page_numbers', [])
     _num_bad = [
         e for e in _ev.get('errors', [])
-        if ('number' in e.lower() or 'numeric' in e.lower())
+        if ('number' in e.lower() or 'numeric' in e.lower() or ' calculation:' in e)
     ]
     rec(12, '关键数字（全数值形态，evidence）', not _miss and not _num_bad,
         '页面数字缺失 %d %s；台账数值问题 %d %s'
@@ -287,17 +219,28 @@ rec(14, '拉丁长 token < 60', not bad14,
     '≥60 的 %d 个 %s' % (len(bad14), [t[:40] + '…' for t in bad14[:2]]))
 
 # ============ 15 先图/表、后结论（块边界） ============
-CONCL = ('fig-explain', 'conclusion', 'concl', 'key-finding')
+def element_classes(node):
+    for child in node.children:
+        if (isinstance(child, evidence_checker.Node)
+                and not evidence_checker.excluded(child, evidence_checker.SKIP_TAGS)):
+            yield evidence_checker.classes(child)
+            yield from element_classes(child)
+
+
 figs = re.findall(r'<figure\b.*?</figure>', h, re.S)
 bad15 = []
 for i, f in enumerate(figs, 1):
-    ip = f.find('figure-img')
-    cp = min([f.find(c) for c in CONCL if f.find(c) >= 0] or [-1])
+    parser = evidence_checker.DOM()
+    parser.feed(f)
+    class_order = list(element_classes(parser.root))
+    ip = next((n for n, tokens in enumerate(class_order) if 'figure-img' in tokens), -1)
+    cp = next((n for n, tokens in enumerate(class_order)
+               if tokens & evidence_checker.CLAIM_CONTAINER_CLASSES), -1)
     if ip < 0:
         bad15.append('F%d 无 figure-img' % i)
     elif cp < 0:
         bad15.append('F%d 无结论容器' % i)
-    elif cp < ip:
+    elif cp <= ip:
         bad15.append('F%d 结论在图上' % i)
 rec(15, '先图后结论（figure 块边界）', not bad15,
     '%d 个 figure，问题 %d %s' % (len(figs), len(bad15), bad15[:3]))
@@ -323,67 +266,47 @@ rec(19, 'fig-label 数 == 图数（不含表）', n_figtag == n_figblock,
     % (n_figtag, n_figblock, n_tabtag, n_img))
 
 # ============ 20 回路标签 vs 节点框相交 ============
-# 节点框 = 步骤 / 起止 / 菱形 / 分支卡
+# 节点框使用和第 10 项相同的坐标解析，图例元素单独排除。
+flow_nodes = [node for node in flow.nodes if node not in legend_nodes]
 boxes = []
-for mm in re.finditer(r'<rect x="([\d.]+)" y="([\d.]+)" width="([\d.]+)" height="([\d.]+)"'
-                      r'[^>]*rx="(9|23|8)"', svg):
-    x, y, w, hh = map(float, mm.groups()[:4])
-    boxes.append((x, y, x + w, y + hh))
-for mm in re.finditer(r'<polygon points="([\d.,\s]+)"[^>]*stroke-width="1\.4"', svg):
-    pts = [tuple(map(float, p.split(','))) for p in mm.group(1).split()]
-    xs = [p[0] for p in pts]
-    ys = [p[1] for p in pts]
-    boxes.append((min(xs), min(ys), max(xs), max(ys)))
+for node in flow_nodes:
+    if not (any(has_value(node, 'rect', 'rx', radius) for radius in (8, 9, 23))
+            or has_value(node, 'polygon', 'stroke-width', 1.4)):
+        continue
+    try:
+        points = list(coordinates(node))
+    except (ValueError, IndexError):
+        continue
+    if points:
+        xs, ys = zip(*points)
+        boxes.append((min(xs), min(ys), max(xs), max(ys)))
 
-# 回路标签：fill 属回路色系，且文本以圈号/回退语义开头 —— 用文本内容精确匹配
-scan = svg.replace(leg.group(0), '') if leg else svg   # 图例里的「迭代回路」不算回路标签
-# 判别口径（2026-11-09 修正）：只看「回路色 fill=#c95a3a」的文本。
-# 旧口径用「圈号开头 或 含『回』」判，会把 step 节点的编号字形（①②③…）与含「回」的节点标题
-# （如「回放缓冲 B」「自回归窗口」）全部捞进来，实测 13 处假 FAIL——它们的框内相交是理所当然的。
-_NUMGLYPH = re.compile(r'^[①②③④⑤⑥⑦⑧⑨⑩]+$')
-_LOOP_TXT_ALL = re.findall(
-    r'<text x="([\d.]+)" y="([\d.]+)"([^>]*)>([^<]+)</text>', scan, re.S)
-LOOP_TXT = [mt for mt in _LOOP_TXT_ALL
-            if 'fill="#c95a3a"' in mt[2].lower() and not _NUMGLYPH.match(mt[3].strip())]
+# 回路色的文字才参与检查。图内步骤编号和图例不参与。
+_NUMGLYPH = re.compile(r'^[①-⑳]+$')
+LOOP_TXT = [(x, y, font, attrs, text) for x, y, font, attrs, text in text_positions(flow_nodes)
+            if (attrs.get('fill') or '').lower() == '#c95a3a' and not _NUMGLYPH.fullmatch(text)]
 hits = []
-for x, y, attr, txt in LOOP_TXT:
-    if 'text-anchor' in attr and 'end' in attr:
-        pass
-    x, y = float(x), float(y)
-    fs = float(re.search(r'font-size="([\d.]+)"', attr).group(1)) if 'font-size' in attr else 10.5
-    w = tw(txt.strip(), fs)
-    x0 = x - w if 'text-anchor="end"' in attr else x
-    bb = (x0, y - fs * 0.85, x0 + w, y + fs * 0.25)
+for x, y, font, attrs, text in LOOP_TXT:
+    width = tw(text, font)
+    x0 = left_edge(x, width, attrs)
+    bb = (x0, y - font * 0.85, x0 + width, y + font * 0.25)
     for bx in boxes:
         if not (bb[2] <= bx[0] or bb[0] >= bx[2] or bb[3] <= bx[1] or bb[1] >= bx[3]):
-            hits.append('%s ⨯ box(%.0f,%.0f)' % (txt.strip()[:10], bx[0], bx[1]))
+            hits.append('%s ⨯ box(%.0f,%.0f)' % (text[:10], bx[0], bx[1]))
 if not LOOP_TXT:
-    rec(20, '回路标签 vs 节点框 不压盖', 'WARN',
-        '未识别到 fill=#c95a3a 的回路标签（配色可能不同），请目视复核')
+    if flow.steps > 0 and flow.extra_arrows == 0:
+        rec(20, '回路标签 vs 节点框 不压盖', True, '仅有主干箭头，无回路标签')
+    else:
+        rec(20, '回路标签 vs 节点框 不压盖', 'WARN',
+            '未识别到 fill=#c95a3a 的回路标签（配色可能不同），请目视复核')
 else:
     rec(20, '回路标签 vs 节点框 不压盖', not hits,
         '回路标签 %d 个，压盖 %d %s' % (len(LOOP_TXT), len(hits), hits[:2]))
 
 # ============ 21 静态 / 22 渲染层 ============
-n_toc = len(re.findall(r'<div class="toc"[^>]*>', h)) or len(re.findall(r'class="toc"', h))
-# Item 21 is about TOC entries only. Count anchors inside the injected TOC
-# block, not unrelated in-page links (back-to-top, footnotes, etc.).
-toc_match = re.search(
-    r'<!--\s*PR-TOC:START\s*-->(.*?)<!--\s*PR-TOC:END\s*-->', h, re.S
-)
-if not toc_match:
-    toc_match = re.search(
-        r"""<(?:nav|div)[^>]*\bclass=["'][^"']*\btoc\b[^"']*["'][^>]*>(.*?)</(?:nav|div)>""",
-        h, re.S | re.I,
-    )
-n_toc_a = (
-    len(re.findall(r'<a\s[^>]*href="#[^"]+"', toc_match.group(1), re.I))
-    if toc_match else 0
-)
-n_h2 = len(re.findall(r'<h2[^>]*class="[^"]*sec-title', h)) or len(re.findall(r'<h2', h))
-n_h3 = len(re.findall(r'<h3[^>]*class="[^"]*\bsub\b', h))
-rec(21, '目录条目 ↔ 标题数', n_toc_a == n_h2 + n_h3 and n_toc >= 1,
-    '目录链接 %d == h2 %d + h3 %d（渲染层再验锚点存在/唯一）' % (n_toc_a, n_h2, n_h3))
+toc_mode, toc_headings, toc_links, toc_problems = inspect_toc(h, required=True)
+rec(21, '目录模式、条目与锚点', not toc_problems,
+    '%s：链接 %d / 预期 %d。%s' % (toc_mode, toc_links, toc_headings, '；'.join(toc_problems)))
 rec(22, '锚点遮挡', None, '→ 渲染层 verify_render.py')
 
 # ============ 23 claim → 证据台账 ============
@@ -413,5 +336,5 @@ for no, name, st, detail in rows:
         nf += 1
     print('%2d  %-4s %-32s %s' % (no, mark, name, detail))
 print('-' * 88)
-print('静态项 FAIL = %d；第 17/18/22 项标记 REND，交 verify_render.py（三视口 + 吸顶 + 锚点遮挡）；第 21 项静态计数，渲染层再核锚点' % nf)
+print('静态项 FAIL = %d；第 17/18/22 项标记 REND，交 verify_render.py（三视口 + 吸顶 + 锚点遮挡）；第 21 项核对目录结构' % nf)
 sys.exit(1 if nf else 0)

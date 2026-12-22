@@ -20,17 +20,19 @@
 import argparse
 import json
 import os
-import shutil
 import sys
+from contextlib import ExitStack
 from pathlib import Path
+
+from inject_toc import inspect_toc
 
 DEFAULT_VIEWPORTS = [(1280, 900), (768, 900), (420, 900)]
 
 
 def _load_playwright():
     try:
-        from playwright.sync_api import sync_playwright  # noqa: F401
-        return sync_playwright
+        from playwright.sync_api import Error, sync_playwright
+        return sync_playwright, Error
     except Exception:
         return None
 
@@ -102,11 +104,9 @@ SNAPSHOT_JS = r"""
   if (overflow.length > 40) overflow.length = 40;
 
   const toc = document.querySelector('.toc');
-  const links = toc ? Array.from(toc.querySelectorAll('a')) : [];
-  const missing = links
+  const missingAnchors = toc ? Array.from(toc.querySelectorAll('a'))
     .map(a => (a.getAttribute('href') || '').replace(/^#/, ''))
-    .filter(id => id && !document.getElementById(id));
-  const headings = document.querySelectorAll('h2.sec-title, h3.sub').length;
+    .filter(id => id && !document.getElementById(id)) : [];
   let tocFirstScreen = null, sidebar = null, navRect = null;
   if (toc) {
     const tr = toc.getBoundingClientRect();
@@ -119,8 +119,7 @@ SNAPSHOT_JS = r"""
   }
   return {
     pageOverflow, broken, overflow,
-    tocExists: !!toc, tocLinks: links.length, tocHeadings: headings,
-    missingAnchors: missing, tocFirstScreen, sidebar, navRect
+    tocExists: !!toc, missingAnchors, tocFirstScreen, sidebar, navRect
   };
 }
 """
@@ -167,77 +166,80 @@ def _check_anchor(page, idx):
                 navRect=nav, sidebar=nav["sidebar"])
 
 
+def _verify_viewport(page, url, width, height, playwright_error):
+    page.set_viewport_size({"width": width, "height": height})
+    page.goto(url, wait_until="load")
+    try:
+        page.evaluate("document.fonts && document.fonts.ready")
+    except playwright_error:
+        pass
+    # Scroll through the page to load any lazy images, then return to the top.
+    page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)")
+    page.wait_for_timeout(350)
+    page.evaluate("window.scrollTo(0, 0)")
+    _wait_scroll_stable(page)
+
+    snapshot = page.evaluate(SNAPSHOT_JS)
+    toc_mode, heading_count, link_count, problems = inspect_toc(page.content())
+    snapshot.update(tocMode=toc_mode, tocHeadings=heading_count, tocLinks=link_count)
+    anchors = []
+    if snapshot["tocExists"]:
+        if not problems:
+            anchors = [_check_anchor(page, index) for index in range(link_count)]
+        if not snapshot["tocFirstScreen"]:
+            problems.append("toc not visible at first screen")
+        if bad_anchors := sum(not anchor.get("ok") for anchor in anchors):
+            problems.append("anchor click/occlusion failures: %d" % bad_anchors)
+    if snapshot["pageOverflow"] > 1:
+        problems.append("page horizontal overflow +%dpx" % snapshot["pageOverflow"])
+    if snapshot["broken"]:
+        problems.append("broken images: %d" % len(snapshot["broken"]))
+    if snapshot["overflow"]:
+        problems.append("overflowing elements: %d" % len(snapshot["overflow"]))
+    return snapshot, anchors, problems
+
+
 def verify(html_path, viewports, chrome=None):
-    sync_playwright = _load_playwright()
-    if sync_playwright is None:
-        return None, "缺少 Python 包 playwright，请先运行 requirements-render.txt 的安装步骤"
+    playwright = _load_playwright()
+    if playwright is None:
+        return None, "渲染环境不可用，无法加载 Python 包 playwright，请检查 requirements-render.txt 的依赖"
+    sync_playwright, playwright_error = playwright
     exe = _browser_path(chrome)
-    if exe and not os.path.exists(exe):
+    if chrome and not Path(chrome).is_file():
+        return None, "指定的浏览器已不存在"
+    if exe and not chrome and not os.path.exists(exe):
         exe = None
 
     results = []
-    with sync_playwright() as p:
-        launch_args = {}
-        if exe:
-            launch_args["executable_path"] = exe
-        browser = p.chromium.launch(**launch_args)
-        page = browser.new_page()
-        url = Path(html_path).resolve().as_uri()
-        for w, h in viewports:
-            page.set_viewport_size({"width": w, "height": h})
-            page.goto(url, wait_until="load")
+    url = Path(html_path).resolve().as_uri()
+    launch_args = {"executable_path": exe} if exe else {}
+    with ExitStack() as resources:
+        try:
+            runtime = resources.enter_context(sync_playwright())
+            browser = runtime.chromium.launch(**launch_args)
+            page = browser.new_page()
+        except (playwright_error, OSError, NotImplementedError) as exc:
+            return None, "渲染环境不可用，无法启动 Playwright 或浏览器：%s" % str(exc).partition("\n")[0]
+        for width, height in viewports:
             try:
-                page.evaluate("document.fonts && document.fonts.ready")
-            except Exception:
-                pass
-            # 过一遍页面底部，覆盖可能的懒加载资源
-            page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)")
-            page.wait_for_timeout(350)
-            page.evaluate("window.scrollTo(0, 0)")
-            _wait_scroll_stable(page)
-
-            snap = page.evaluate(SNAPSHOT_JS)
-            anchors = []
-            if snap.get("tocExists"):
-                for i in range(snap.get("tocLinks", 0)):
-                    anchors.append(_check_anchor(page, i))
-            # 回到顶部，记录目录首屏状态
-            page.evaluate("window.scrollTo({top: 0, left: 0, behavior: 'instant'})")
-            _wait_scroll_stable(page)
-
-            problems = []
-            if snap["pageOverflow"] > 1:
-                problems.append("page horizontal overflow +%dpx" % snap["pageOverflow"])
-            if snap["broken"]:
-                problems.append("broken images: %d" % len(snap["broken"]))
-            if snap["overflow"]:
-                problems.append("overflowing elements: %d" % len(snap["overflow"]))
-            if snap["tocExists"]:
-                if snap["missingAnchors"]:
-                    problems.append("missing anchor ids: %s" % ", ".join(snap["missingAnchors"][:5]))
-                if snap["tocHeadings"] != snap["tocLinks"]:
-                    problems.append("toc entries %d != headings %d" % (
-                        snap["tocLinks"], snap["tocHeadings"]))
-                if not snap["tocFirstScreen"]:
-                    problems.append("toc not visible at first screen")
-                bad = [a for a in anchors if not a.get("ok")]
-                if bad:
-                    problems.append("anchor click/occlusion failures: %d" % len(bad))
-            elif snap["tocHeadings"] >= 3:
-                problems.append("page has %d headings but no .toc" % snap["tocHeadings"])
+                snapshot, anchors, problems = _verify_viewport(page, url, width, height, playwright_error)
+            except playwright_error as exc:
+                if not browser.is_connected() or page.is_closed():
+                    return None, "渲染环境不可用，浏览器连接中断：%s" % str(exc).partition("\n")[0]
+                snapshot, anchors = {}, []
+                problems = ["页面加载或检查失败：%s" % exc]
             results.append({
-                "viewport": "%dx%d" % (w, h),
+                "viewport": "%dx%d" % (width, height),
                 "ok": not problems,
                 "problems": problems,
-                "snapshot": snap,
+                "snapshot": snapshot,
                 "anchors": anchors,
             })
-        browser.close()
     return results, None
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Paper-Reader 渲染级自查（可选）")
+    ap = argparse.ArgumentParser(description="Paper-Reader 渲染级自查（可选）", allow_abbrev=False)
     ap.add_argument("html")
     ap.add_argument("--json", action="store_true", help="输出 JSON")
     ap.add_argument("--chrome", default=None, help="浏览器可执行文件（默认读 CHROME_PATH / 自动发现）")
@@ -263,10 +265,14 @@ def main():
         for r in results:
             print("\n== %s == %s" % (r["viewport"], "PASS" if r["ok"] else "FAIL"))
             s = r["snapshot"]
+            if not s:
+                for problem in r["problems"]:
+                    print("  ! " + problem)
+                continue
             print("  page_overflow=%s  broken_images=%d  overflow_elements=%d" % (
                 s["pageOverflow"], len(s["broken"]), len(s["overflow"])))
-            print("  toc: exists=%s links=%d headings=%d first_screen=%s sidebar=%s" % (
-                s["tocExists"], s["tocLinks"], s["tocHeadings"],
+            print("  toc: mode=%s exists=%s links=%d headings=%d first_screen=%s sidebar=%s" % (
+                s["tocMode"], s["tocExists"], s["tocLinks"], s["tocHeadings"],
                 s["tocFirstScreen"], s["sidebar"]))
             for p in r["problems"]:
                 print("  ! " + p)

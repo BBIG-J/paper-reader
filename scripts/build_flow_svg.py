@@ -6,7 +6,8 @@
     python build_flow_svg.py [输出文件路径]
     # 默认写到 ./_flow_svg.txt，随后把内容替换进 HTML 的自绘 SVG 位置
 
-适配新论文：只改下方 STAGES 常量即可，Y 坐标与画布高度全部自动累加。
+此文件内置一篇论文的绘图示例。适配新论文时复制到任务临时目录再修改，
+Y 坐标与画布高度全部自动累加。
 节点类型：start（起始胶囊）/ step（圆角矩形步骤）/ diamond（判断菱形）
           levels（并排分支卡）/ end（结束胶囊）
 副标题中用 {xx} 表示下标，例如 "ΔP{min} / ΔP{ref}"，会自动转成 SVG tspan。
@@ -14,16 +15,16 @@
 
 改新论文时要动的地方（其余都会自动排布）：
  1) STAGES：阶段名 / note / 节点列表
- 2) 文件末尾的「反馈回路」段：按索引取节点，回路走 LOOP 图层
-    - 阶段间长回路：LEFT_CH（62）；阶段内短回路：LEFT_CH2（118）
+ 2) 「示例反馈回路」段：删除示例回路，按原文添加实际回路；没有回路则留空
+    - 按原文确定回路起止节点，再用适当的侧边通道避开节点和阶段带
     - 分支卡自迭代回路：卡片下方 U 型绕行（M cx-60,ybot V ybot+26 H cx+60 V ybot），
       并给该 levels 节点设 gap=86 留出标签空间；不要走右侧通道，标签会压在卡片上
- 3) 图例末尾的「共 N 个图形节点 · M 个主步骤 · K 处判断 · L 条回路」计数
+ 3) FLOW_TITLE / FLOW_DESCRIPTION：替换示例图的无障碍标题和说明
 
 LOOP 图层在节点之后绘制（svg.extend(body) 之后再 svg.extend(LOOP)），
 因此回路虚线可以跨过阶段标题带；主流程线仍走中间通道 (CX)，不会被标题带遮挡。
 规则：
- 1) 全部流程步骤均为 SVG 图形元素（起始/步骤/判断菱形/分支卡/结束），无文字列表降级
+ 1) 全部流程步骤均为 SVG 图形元素，判断与分支只按原文添加
  2) Y 坐标按节点数自动累加，画布高度动态扩展
  3) 生成后自检：节点不重叠、文字不溢出、节点数与步骤表逐一对应
 """
@@ -57,7 +58,14 @@ ACC   = '#c95a3a'
 CN    = "'Microsoft YaHei','PingFang SC','Hiragino Sans GB',sans-serif"
 EN    = "'Times New Roman',Georgia,'Microsoft YaHei','PingFang SC',sans-serif"
 
-# ---------------- 流程步骤表（与原文逐一对应） ----------------
+# ---------------- 示例流程（适配时替换为本篇论文） ----------------
+FLOW_TITLE = '关键方法全流程：压力信号 → 析锂程度 DLi → 热安全等级'
+FLOW_DESCRIPTION = (
+    '起始(低N/P电池构建) → 过充循环 → C/10标定 → DLi定义 → 压力归一化 → 力学解耦 → 曲线对齐 → 差分提取 → '
+    '候选特征 → 相关性筛选 → DLi诊断模型 → 后处理表征 → ARC测试 → Tf-DLi分段 → DLi区间判定 → 三级安全等级 → '
+    '跨尺度验证 → 一致性判定 → BMS决策输出；含 2 条反馈回路。'
+)
+
 STAGES = [
  dict(name='阶段一 · 可控析锂状态构建', band='blue',
       note='输出：带 DLi 标签的标定压力信号',
@@ -95,7 +103,7 @@ STAGES = [
             dict(n='L3', t='Level III · 高风险', k='DLi ≥ 30%', v='T{f} 进入极低区 76 – 101 °C，干预窗口窄', a='停用 / 故障安全隔离：避免高温或高功率下继续使用', col=RED),
         ]),
         dict(t='step', n='⑬', title='跨尺度验证（商业 12 Ah LFP）', sub='CV_1 基线 + CV_2/3/4（4C 循环 5 / 10 / 30 圈）+ ARC 对照', c=BLUE),
-        dict(t='diamond', n='◇', title='一致性判定', sub='预测 DLi 与安全等级 vs ARC 实测热行为', c=PURP, hw=200),
+        dict(t='diamond', n='◇', title='一致性判定', sub='预测 DLi 与安全等级 vs ARC 实测热行为', c=PURP, hw=200, out_label='是'),
         dict(t='end', n='E', title='BMS 周期性诊断模块输出', sub='分级结果驱动电池管理策略', c=GREEN),
       ]),
 ]
@@ -172,23 +180,6 @@ defs.append(
  '<marker id="aG" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">'
  '<path d="M2 1.2 L8.4 5 L2 8.8" fill="none" stroke="%s" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></marker>' % GREEN['l'])
 
-# --- 图例 ---
-lg = ['<g font-family="%s" font-size="11">' % CN]
-lg.append('<rect x="20" y="%d" width="46" height="20" rx="10" fill="#1e5b8c"/>' % (PAD_TOP + 3))
-lg.append('<text x="74" y="%d" fill="#33475b">起始 / 终止</text>' % (PAD_TOP + 17))
-lg.append('<rect x="164" y="%d" width="46" height="20" rx="5" fill="%s" stroke="%s"/>' % (PAD_TOP + 3, BLUE['b'], BLUE['l']))
-lg.append('<text x="218" y="%d" fill="#33475b">处理步骤</text>' % (PAD_TOP + 17))
-lg.append('<polygon points="%d,%d %d,%d %d,%d %d,%d" fill="%s" stroke="%s" stroke-width="1.2"/>' % (
-    330, PAD_TOP + 3, 356, PAD_TOP + 13, 330, PAD_TOP + 23, 304, PAD_TOP + 13, PURP['b'], PURP['l']))
-lg.append('<text x="366" y="%d" fill="#33475b">判断 / 分支</text>' % (PAD_TOP + 17))
-lg.append('<path d="M486 %d h44" fill="none" stroke="%s" stroke-width="1.6" marker-end="url(#aA)" stroke-dasharray="4 3"/>' % (PAD_TOP + 13, ACC))
-lg.append('<text x="536" y="%d" fill="#33475b">反馈回路</text>' % (PAD_TOP + 17))
-lg.append('<path d="M620 %d h30" fill="none" stroke="%s" stroke-width="1.6" marker-end="url(#aB)"/>' % (PAD_TOP + 13, INK))
-lg.append('<text x="660" y="%d" fill="#33475b">主流程方向</text>' % (PAD_TOP + 17))
-lg.append('<text x="%d" y="%d" text-anchor="end" font-size="11" fill="#7a8b99" data-evidence-ignore="true">共 21 节点 · 13 步骤 · 3 判断 · 2 回路</text>' % (960, PAD_TOP + 17))
-lg.append('</g>')
-body.append('\n'.join(lg))
-
 # --- 阶段与节点 ---
 all_nodes = []       # 顺序表，用于连线
 for st in STAGES:
@@ -231,7 +222,7 @@ for st in STAGES:
             body.append('<rect x="%d" y="%d" width="%d" height="%d" rx="9" fill="%s" stroke="%s" stroke-width="1"/>'
                         % (x0, yy, NODE_W, hh, c['b'], c['l']))
             body.append('<circle cx="%d" cy="%d" r="14" fill="%s"/>' % (x0 + 27, yy + 29, c['l']))
-            body.append('<text x="%d" y="%d" text-anchor="middle" font-family="%s" font-size="13" font-weight="700" fill="#fff">%s</text>'
+            body.append('<text x="%d" y="%d" text-anchor="middle" font-family="%s" font-size="13" data-evidence-ignore="true" font-weight="700" fill="#fff">%s</text>'
                         % (x0 + 27, yy + 34, CN, nd['n']))
             body.append('<text x="%d" y="%d" font-family="%s" font-size="13.2" font-weight="600" fill="%s">%s</text>'
                         % (x0 + 50, yy + 25, CN, c['d'], esc(nd['title'])))
@@ -248,7 +239,6 @@ for st in STAGES:
                         % (CX, yy + 33, CN, c['d'], esc(nd['title'])))
             body.append('<text x="%d" y="%d" text-anchor="middle" font-family="%s" font-size="10.3" fill="%s">%s</text>'
                         % (CX, yy + 50, EN, c['l'], sub_text(nd['sub'], 10.3)))
-            # 判断分支的「是」不放在菱形内（会挤在下尖），改标在下行出边旁
             nd['_cx'], nd['_cy'] = CX, yy + hh / 2
             nd['_box'] = (CX - hw, yy, CX + hw, yy + hh)
 
@@ -292,19 +282,14 @@ def poly(d, mk='aB', col=INK, dash=None):
 seq = [nd for _, nd in all_nodes]
 for i in range(len(seq) - 1):
     a, b = seq[i], seq[i + 1]
-    ay = a['_box'][3] if a['t'] != 'levels' else a['_box'][3]
-    byy = b['_box'][1] if b['t'] != 'levels' else b['_box'][1]
-    def yn_tag(dy=20):
-        LINE.append('<text x="%d" y="%d" font-family="%s" font-size="10.5" font-weight="600" fill="#5f6b7a">\u662f</text>'
-                    % (CX + 7, ay + dy, CN))
+    ay = a['_box'][3]
+    byy = b['_box'][1]
 
     if b['t'] == 'levels':
-        # 菱形 → 三张等级卡
+        # 上一节点 → 并列分支卡
         ymid = ay + 15
         for it in b['items']:
             poly('M%d %d V%d H%d V%d' % (CX, ay, ymid, it['_cx'], byy))
-        if a['t'] == 'diamond':
-            yn_tag()
     elif a['t'] == 'levels':
         # 三张等级卡 → 汇流到下一节点
         ymid = ay + 18
@@ -316,8 +301,9 @@ for i in range(len(seq) - 1):
         vert(CX, ymid, byy)
     else:
         vert(CX, ay, byy)
-        if a['t'] == 'diamond':
-            yn_tag()
+        if label := a.get('out_label'):
+            LINE.append('<text x="%d" y="%d" font-family="%s" font-size="10.5" font-weight="600" fill="#5f6b7a">%s</text>'
+                        % (CX + 7, ay + 20, CN, esc(label)))
 
 # ---------------- 反馈回路图层（在节点之后绘制，可跨过阶段标题带） ----------------
 LOOP_L = []   # 回路线：画在节点之前，穿过阶段标题带时被标题带自然遮断（线让字）
@@ -331,9 +317,9 @@ def ltext(x, y, txt, col=ACC, fs=10.3, anchor='start', weight='600'):
     LOOP_T.append('<text x="%d" y="%d" text-anchor="%s" font-family="%s" font-size="%s" font-weight="%s" fill="%s">%s</text>'
                 % (x, y, anchor, CN, fs, weight, col, txt))
 
+# ---------------- 示例反馈回路（按原文替换，无回路则留空） ----------------
 # 反馈回路 1：③ C/10 标定 → ② 过充循环（循环往复）
 s1 = STAGES[0]['nodes']
-n2, n3 = s1[2], s1[3] if len(s1) > 3 else (None, None)
 # 编号：S=0, ①=1, ②=2, ③=3
 n_loop_to = s1[2]['_box']      # ② 过充循环
 n_loop_from = s1[3]['_box']    # ③ 标定循环
@@ -360,16 +346,35 @@ body.append('<text x="%d" y="%d" text-anchor="end" font-family="%s" font-size="1
             % (RIGHT_CH - 8, y_m - 48, CN, ACC))
 body.append('<text x="%d" y="%d" text-anchor="end" font-family="%s" font-size="10.5" font-weight="600" fill="%s">否 →</text>'
             % (RIGHT_CH - 8, y_c - 8, CN, ACC))
-body.append('<text x="%d" y="%d" font-family="%s" font-size="10.5" font-weight="600" fill="%s">是 ↓</text>'
-            % (d_cons['_box'][2] + 22, y_c + 4, CN, GREEN['l']))
+
+# ---------------- 从实际绘图元素生成图例 ----------------
+total_steps = sum(n['t'] == 'step' for n in seq)
+total_diam = sum(n['t'] == 'diamond' for n in seq)
+total_lv = sum(len(n['items']) for n in seq if n['t'] == 'levels')
+total_se = sum(n['t'] in ('start', 'end') for n in seq)
+lg = ['<g data-flow-legend="true" font-family="%s" font-size="11">' % CN]
+lg.append('<rect x="20" y="%d" width="46" height="20" rx="10" fill="#1e5b8c"/>' % (PAD_TOP + 3))
+lg.append('<text x="74" y="%d" fill="#33475b">起始 / 终止</text>' % (PAD_TOP + 17))
+lg.append('<rect x="164" y="%d" width="46" height="20" rx="5" fill="%s" stroke="%s"/>' % (PAD_TOP + 3, BLUE['b'], BLUE['l']))
+lg.append('<text x="218" y="%d" fill="#33475b">处理步骤</text>' % (PAD_TOP + 17))
+if total_diam:
+    lg.append('<polygon points="%d,%d %d,%d %d,%d %d,%d" fill="%s" stroke="%s" stroke-width="1.2"/>' % (
+        330, PAD_TOP + 3, 356, PAD_TOP + 13, 330, PAD_TOP + 23, 304, PAD_TOP + 13, PURP['b'], PURP['l']))
+    lg.append('<text x="366" y="%d" fill="#33475b">条件判断</text>' % (PAD_TOP + 17))
+if LOOP_L:
+    lg.append('<path d="M486 %d h44" fill="none" stroke="%s" stroke-width="1.6" marker-end="url(#aA)" stroke-dasharray="4 3"/>' % (PAD_TOP + 13, ACC))
+    lg.append('<text x="536" y="%d" fill="#33475b">反馈回路</text>' % (PAD_TOP + 17))
+lg.append('<path d="M620 %d h30" fill="none" stroke="%s" stroke-width="1.6" marker-end="url(#aB)"/>' % (PAD_TOP + 13, INK))
+lg.append('<text x="660" y="%d" fill="#33475b">主流程方向</text>' % (PAD_TOP + 17))
+lg.append('<text x="%d" y="%d" text-anchor="end" font-size="11" fill="#7a8b99" data-evidence-ignore="true">共 %d 节点 · %d 步骤</text>'
+          % (960, PAD_TOP + 17, total_steps + total_diam + total_lv + total_se, total_steps))
+lg.append('</g>')
 
 svg = []
 svg.append('<svg class="svg-figure" viewBox="0 0 %d %d" role="img" xmlns="http://www.w3.org/2000/svg" '
            'preserveAspectRatio="xMidYMid meet" font-family="%s">' % (W, H, CN))
-svg.append('<title>关键方法全流程：压力信号 → 析锂程度 DLi → 热安全等级</title>')
-svg.append('<desc>起始(低N/P电池构建) → 过充循环 → C/10标定 → DLi定义 → 压力归一化 → 力学解耦 → 曲线对齐 → 差分提取 → '
-           '候选特征 → 相关性筛选 → DLi诊断模型 → 后处理表征 → ARC测试 → Tf-DLi分段 → DLi区间判定 → 三级安全等级 → '
-           '跨尺度验证 → 一致性判定 → BMS决策输出；含 2 条反馈回路。</desc>')
+svg.append('<title>%s</title>' % esc(FLOW_TITLE))
+svg.append('<desc>%s</desc>' % esc(FLOW_DESCRIPTION))
 svg.append('<defs>%s</defs>' % ''.join(defs))
 svg.append('<rect x="0" y="0" width="%d" height="%d" fill="#ffffff"/>' % (W, H))
 svg.append('<!-- 连接线（先画线，保证箭头不被节点遮挡） -->')
@@ -377,6 +382,7 @@ svg.extend(LINE)
 svg.append('<!-- 反馈回路线（在节点之前：跨阶段标题带时被自然遮断，不压标题文字） -->')
 svg.extend(LOOP_L)
 svg.append('<!-- 节点 -->')
+svg.extend(lg)
 svg.extend(body)
 svg.append('<!-- 反馈回路标签（在节点之后：保证不被压盖） -->')
 svg.extend(LOOP_T)
@@ -387,10 +393,6 @@ out = '\n'.join(svg)
 # ---------------- 自检 ----------------
 print('画布尺寸: %d x %d' % (W, H))
 print('阶段数: %d' % len(STAGES))
-total_steps = sum(1 for st in STAGES for n in st['nodes'] if n['t'] == 'step')
-total_diam = sum(1 for st in STAGES for n in st['nodes'] if n['t'] == 'diamond')
-total_lv = sum(len(n['items']) for st in STAGES for n in st['nodes'] if n['t'] == 'levels')
-total_se = sum(1 for st in STAGES for n in st['nodes'] if n['t'] in ('start', 'end'))
 print('节点统计: 步骤 %d + 判断 %d + 分支卡 %d + 起止 %d = 图形节点 %d'
       % (total_steps, total_diam, total_lv, total_se, total_steps + total_diam + total_lv + total_se))
 
@@ -460,7 +462,7 @@ for m in re.finditer(r'<text x="([\d.]+)" y="([\d.]+)" text-anchor="(\w+)" font-
 print('回路标签压盖节点检查:', 'OK（无重叠）' if not _ov else 'FAIL %s' % _ov)
 
 # 图例横向重叠检查（end-anchored 的统计文字最容易压到“主流程方向”）
-_lg_m = re.search(r'<g font-family="[^"]*" font-size="11">(.*?)</g>', out, re.S)
+_lg_m = re.search(r'<g data-flow-legend="true"[^>]*>(.*?)</g>', out, re.S)
 if _lg_m:
     _leg = []
     for m in re.finditer(r'<text x="([\d.]+)" y="([\d.]+)"([^>]*)>(.*?)</text>', _lg_m.group(1)):

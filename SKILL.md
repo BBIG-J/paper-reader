@@ -2,7 +2,7 @@
 name: paper-reader
 description: "paper-reader / 论文可视摘要 / 把论文提炼成可视摘要 / 文献提炼 / PDF 论文总结 / 把论文画成一张图 / 文献速读卡片。把学术论文 PDF 提炼成单文件 HTML 可视摘要：浅蓝学术风、裁切原图、中英双语标题、中文界面；覆盖 PDF 抽取、图形裁切、内容分析、自绘 SVG 流程图与严格布局校验。Machine-independent and host-independent：不使用写死的机器路径或专有工具名，适用于 Codex、Claude Code、Antigravity 及 DSH 等支持脚本执行的 agent。"
 metadata:
-  version: 7.0.1
+  version: 7.0.2
 ---
 
 # Paper-Reader
@@ -43,7 +43,7 @@ metadata:
 |---|---|---|---|
 | 1 提取与裁图 | 全文文本、`figures/*.png`、`figures_manifest.txt` | 图像块完整包含；正文/题注污染为 0；图号正确 | [references/cropping.md](references/cropping.md) |
 | 2 内容分析 | 题名/作者/期刊/IF/TL;DR/方法/结果/结论/贡献/局限、`evidence.json` | 数字和结论可追溯，计算值有标注，IF 经多源核对 | [references/content.md](references/content.md)、[references/evidence.md](references/evidence.md) |
-| 3 图 ↔ 结论/指标 | 映射表 | 每张图对应一条结论或指标；不硬塞图 | [references/content.md](references/content.md) |
+| 3 图 ↔ 结论/指标 | 图文映射与图下说明 | 逐张完成图文核对 | [图文映射](references/content.md#图文映射) |
 | 4 页面设计 | 3 大区 + 3.1–3.5 + SVG + 页内目录 | 3.3 有 SVG；目录与选定模式的标题和锚点一致 | [references/page-structure.md](references/page-structure.md)、[references/svg-rules.md](references/svg-rules.md) |
 | 5 写 HTML + 校验 | 单文件 HTML + `figures/` + `evidence.json` | 证据台账、静态与 SVG 校验通过，按确认配置决定是否做渲染校验 | [references/validation.md](references/validation.md) |
 | 6 交付与日志 | 展示最终文件；按配置写日志；可选回流 references；清理任务临时目录 | 文件可打开，交付和日志位置与确认配置一致 | [交付与日志](references/validation.md#交付与日志) |
@@ -61,11 +61,11 @@ metadata:
 3. [证据校验](references/evidence.md)未通过。证据失败阻止交付。
 4. 三视口（1280 / 768 / 420）出现横向溢出或破图；目录未首屏可见、遮挡标题或条目锚点失效。
 5. 3.3 的节点、连线或触发条件与原文不符，或自绘 SVG 未通过 `verify_svg.py`。
-6. 页面缺少 3.1–3.5 任一子节；关键结果未遵循「先图/表、后结论」。
+6. 页面缺少 3.1–3.5 任一子节，或关键结果未遵循「先图/表、后结论」。每张保留的图表下方必须同时说明**图表展示什么**和**从中能读出什么（支撑的结论）**，按[图文映射](references/content.md#图文映射)核对后交付。
 
 **P1**
 
-- 图号 chip 缺失或错位；每张图缺「支撑的结论」说明。
+- 图号 chip 缺失或错位。
 - 目录未注入或条目与选定模式不匹配。
 - 题注包含原文来源/章节位置（项目偏好为**不标注**来源，写清支撑结论即可）。
 

@@ -37,6 +37,7 @@
 
 <figure>
   <img class="figure-img" src="figures/fig2.png" alt="...">
+  <p>图表展示：...</p>
   <div class="fig-explain" data-claim="C04">支撑的结论：...</div>
 </figure>
 ```

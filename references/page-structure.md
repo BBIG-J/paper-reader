@@ -75,7 +75,7 @@
 - `html { scroll-behavior: smooth; }`
 - Header/masthead with gradient blue background, journal badge, title (EN + CN), authors, affiliations, meta grid
   - Use `font-size: clamp(...)` for titles so they scale down on narrow screens without clipping
-- 裁切图使用 `figures/xxx.png` 相对路径，图下放对应的说明。
+- 裁切图使用 `figures/xxx.png` 相对路径。图表下方的说明按[图文映射](content.md#图文映射)编写。
 - Contributions & limitations in a two-column layout
 - 页脚链接按[引用串规则](content.md#引用串)呈现。
 

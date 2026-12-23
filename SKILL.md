@@ -2,7 +2,7 @@
 name: paper-reader
 description: "paper-reader / 论文可视摘要 / 把论文提炼成可视摘要 / 文献提炼 / PDF 论文总结 / 把论文画成一张图 / 文献速读卡片。把学术论文 PDF 提炼成单文件 HTML 可视摘要：浅蓝学术风、裁切原图、中英双语标题、中文界面；覆盖 PDF 抽取、图形裁切、内容分析、自绘 SVG 流程图与严格布局校验。Machine-independent and host-independent：不使用写死的机器路径或专有工具名，适用于 Codex、Claude Code、Antigravity 及 DSH 等支持脚本执行的 agent。"
 metadata:
-  version: 7.0.2
+  version: 7.0.3
 ---
 
 # Paper-Reader
@@ -62,6 +62,8 @@ metadata:
 4. 三视口（1280 / 768 / 420）出现横向溢出或破图；目录未首屏可见、遮挡标题或条目锚点失效。
 5. 3.3 的节点、连线或触发条件与原文不符，或自绘 SVG 未通过 `verify_svg.py`。
 6. 页面缺少 3.1–3.5 任一子节，或关键结果未遵循「先图/表、后结论」。每张保留的图表下方必须同时说明**图表展示什么**和**从中能读出什么（支撑的结论）**，按[图文映射](references/content.md#图文映射)核对后交付。
+
+7. 作者自定义或新提出且属于核心方法的公式，须在对应方法介绍处展示原 PDF 高清裁图并解读。漏式、裁图不完整或未完成解读时暂停交付。见[核心公式解读](references/content.md#核心公式解读)。
 
 **P1**
 

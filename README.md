@@ -4,11 +4,12 @@
 
 Paper-Reader 将一篇论文 PDF 转换为浅蓝学术风、中文界面的单页图解摘要：页面使用**裁切后的原论文图表**支撑关键结论与核心指标，自绘 SVG 呈现方法框架，所有 CSS/JS 内联，可直接用任意浏览器打开。输出包含一个 HTML、一个 `figures/` 目录，以及一份用于内部审计的 `evidence.json` 证据台账。抽取全文与中间产物只写入任务专属临时目录，不进入交付目录。
 
-当前版本：**v7.0.0**
+当前版本 **v7.0.3**
 
 ## 功能特性
 
 - **原文图表支撑结论**：按页识别光栅图与矢量图，分别用图像块法或矢量题注法裁切，默认不把原题注裁入图片；图、表与结论逐条对应。
+- **核心方法公式解读**。作者自定义或新提出、且属于核心方法的公式须在对应方法介绍处展示原 PDF 高清裁图，无需转录。紧接图下解释符号、物理或数学含义及方法作用。交付前逐式对照原 PDF 核对，作为 P0 要求执行。[核心公式解读](references/content.md#核心公式解读) · [验收要求](references/validation.md#核心公式验收)
 - **证据台账与数值全形态追溯**：`evidence.json` 逐条记录页面 claim 对应的原文原句、裁切图/表观察或 metadata 来源。页面 claim 容器（`.conclusion` 与 `.fig-explain`）通过 `data-claim` 关联台账，`check_evidence.py` 核对 claim → 原文 quote / 图 / 表 / metadata、`data-claim` 完整性与全页数字；数字追溯覆盖整数、百分比、两位小数、负数、科学计数法等形态。
 - **固定的学术摘要结构**：
   1. 论文信息总览
@@ -77,7 +78,7 @@ python -m playwright install chromium
 ```text
 paper-reader/
 ├── SKILL.md                 # 技能入口：元数据、工作流与不可违反的规则（Agent 首先读取）
-├── VERSION                  # 当前版本号：7.0.0
+├── VERSION                  # 当前版本号
 ├── CHANGELOG.md             # 版本变更记录
 ├── requirements.txt         # 必需依赖：PyMuPDF、pdfplumber、Pillow
 ├── requirements-render.txt  # 可选渲染自查依赖：playwright
@@ -102,6 +103,10 @@ paper-reader/
 | `scripts/update_references.py` | 维护 references 经验条目与版本记录，支持 `check` 校验版本一致性 |
 
 ## 版本记录
+
+- **v7.0.3（2026-12-23）**。将核心方法公式的原 PDF 裁图、就地解读和逐式验收纳入 P0。
+- **v7.0.2（2026-12-22）**。每张保留的图表须说明展示内容及支撑的结论，交付前逐张核对。
+- **v7.0.1（2026-12-22）**。统一目录结构检查，校验派生值单位和量级，修正 MinerU 恢复及浏览器自动选择。
 
 - **v7.0.0（2026-12-22）**：项目配置集中到工作区，Python 和 MinerU 按会话确认，统一证据、SVG、目录与渲染校验。
 - **v6.0.0（2026-12-21）**：内置本地浏览器核对表单，按工作区或会话复用 MinerU 授权，每篇论文开始解析前展示最终配置。
